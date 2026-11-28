@@ -2,10 +2,9 @@ package com.miko.glasslayer.transsion.xposed.systemui
 
 import android.annotation.SuppressLint
 import android.content.res.ColorStateList
+import android.content.res.Resources
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Paint
-import android.graphics.Path
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
@@ -47,6 +46,8 @@ object NotificationGlass {
     private const val NOTIFICATION_COLOR_FIELD = "glassLayerNotificationColor"
     private const val HEADER_ALPHA_FIELD = "glassLayerHeaderAlpha"
     private const val HEADER_COLOR_FIELD = "glassLayerHeaderColor"
+    private const val CORNER_RADIUS_DIMEN = "notification_corner_radius"
+    private const val DEFAULT_CORNER_DP = 28f
     private val FOOTER_VIEW_CLASSES = arrayOf(
         "${SystemUiModule.PACKAGE}.statusbar.notification.footer.ui.view.FooterView",
         "${SystemUiModule.PACKAGE}.statusbar.notification.row.FooterView"
@@ -61,9 +62,8 @@ object NotificationGlass {
     private val noBackground = ColorDrawable(Color.TRANSPARENT)
     private val loggedEvents = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val tintPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val tintPath = Path()
     private var colorLayerId: Int? = null
+    private var cachedCornerRadius = -1f
 
     fun install(): Int {
         var hooks = 0
@@ -215,12 +215,8 @@ object NotificationGlass {
         }
         val clipTop = view.field("mClipTopAmount") as? Int ?: 0
         val clipBottom = view.field("mClipBottomAmount") as? Int ?: 0
-        val radii = view.field("mCornerRadii") as? FloatArray ?: run {
-            note("skip: mCornerRadii missing")
-            return
-        }
-        if (radii.size < 8 || clipTop + clipBottom >= actualHeight) {
-            note("skip: bad radii/clip (radii=${radii.size}, clip=${clipTop + clipBottom}, height=$actualHeight)")
+        if (clipTop + clipBottom >= actualHeight) {
+            note("skip: clipped away (clip=${clipTop + clipBottom}, height=$actualHeight)")
             return
         }
 
@@ -231,6 +227,13 @@ object NotificationGlass {
             bottom -= clipBottom
         }
 
+        // XOS (TrNotificationBackgroundView) keeps mCornerRadii at zero and rounds through its own drawable,
+        // so the radius is recovered from the drawable or the row before falling back to the platform value.
+        val radii = cornerRadii(view, row, background, bottom, clipTop, clipBottom) ?: run {
+            note("skip: no corner radii")
+            return
+        }
+
         val left = if (view.layoutDirection == View.LAYOUT_DIRECTION_RTL) view.width - actualWidth else 0
         val right = left + actualWidth
 
@@ -238,7 +241,10 @@ object NotificationGlass {
         val drawn = try {
             Guard.run("NotificationGlass.notification_glass", false) {
                 canvas.clipRect(left, clipTop, right, actualHeight - clipBottom)
-                val glassDrawn = ComposeLiquidGlass.drawView(
+                // The tint belongs inside the glass shader: painting it as an opaque path on top washed the
+                // blur out completely on light notification surfaces, which is what made those rows look flat.
+                val tint = rowTint(view)?.let { withOpacity(it, tintLevel * drawableAlpha / 255f) }
+                ComposeLiquidGlass.drawView(
                     view,
                     canvas,
                     left.toFloat(),
@@ -247,29 +253,10 @@ object NotificationGlass {
                     bottom.toFloat(),
                     radii,
                     surface.blurRadiusPx,
-                    Color.TRANSPARENT,
+                    tint ?: Color.TRANSPARENT,
                     surface.style,
                     openSmallEdges = true
                 )
-
-                if (glassDrawn && colorLayer != null) {
-                    val tint = (view.field("mTintColor") as? Int)?.takeIf { it != 0 }
-                        ?: view.field("mNormalColor") as? Int
-                    if (tint != null) {
-                        tintPath.reset()
-                        tintPath.addRoundRect(
-                            left.toFloat(),
-                            0f,
-                            right.toFloat(),
-                            bottom.toFloat(),
-                            radii,
-                            Path.Direction.CW
-                        )
-                        tintPaint.color = withOpacity(tint, tintLevel * drawableAlpha / 255f)
-                        canvas.drawPath(tintPath, tintPaint)
-                    }
-                }
-                glassDrawn
             }
         } finally {
             canvas.restoreToCount(saveCount)
@@ -313,9 +300,70 @@ object NotificationGlass {
         return Color.TRANSPARENT
     }
 
+    private fun rowTint(view: View): Int? =
+        (view.field("mTintColor") as? Int)?.takeIf { it != 0 } ?: view.field("mNormalColor") as? Int
+
+    // XOS rounds its own background and leaves mCornerRadii unset, so the glass has to recover the radius
+    // from the background drawable (or the row) before falling back to the platform notification radius.
+    private fun cornerRadii(
+        view: View,
+        row: View?,
+        background: Drawable?,
+        height: Int,
+        clipTop: Int,
+        clipBottom: Int
+    ): FloatArray? {
+        if (height <= 0) return null
+        val stock = view.field("mCornerRadii") as? FloatArray
+        val radii = when {
+            stock != null && stock.size >= 8 && stock.any { it > 0.5f } -> stock.copyOf(8)
+            else -> drawableRadii(background) ?: rowRadii(row) ?: FloatArray(8) { defaultCornerRadius(view.resources) }
+        }
+        val limit = height / 2f
+        for (index in radii.indices) radii[index] = radii[index].coerceIn(0f, limit)
+        if (clipTop > 0) {
+            for (index in 0 until 4) radii[index] = 0f
+        }
+        if (clipBottom > 0 || view.field("mBottomIsRounded") == false) {
+            for (index in 4 until 8) radii[index] = 0f
+        }
+        return radii
+    }
+
+    private fun drawableRadii(background: Drawable?): FloatArray? {
+        val shape = SolidShapes.of(background) ?: return null
+        val radii = shape.cornerRadii
+        if (radii != null && radii.size >= 8) return radii.copyOf(8)
+        return shape.cornerRadius.takeIf { it > 0f }?.let { radius -> FloatArray(8) { radius } }
+    }
+
+    private fun rowRadii(row: View?): FloatArray? {
+        val radii = (row?.field("mBackgroundNormal") as? View)?.field("mCornerRadii") as? FloatArray
+        if (radii == null || radii.size < 8 || radii.none { it > 0.5f }) return null
+        return radii.copyOf(8)
+    }
+
+    private fun defaultCornerRadius(resources: Resources): Float {
+        if (cachedCornerRadius > 0f) return cachedCornerRadius
+        val id = resources.getIdentifier(CORNER_RADIUS_DIMEN, "dimen", SystemUiModule.PACKAGE)
+            .takeIf { it != 0 }
+            ?: resources.getIdentifier(CORNER_RADIUS_DIMEN, "dimen", "android")
+        val resolved = if (id != 0) {
+            try {
+                resources.getDimension(id)
+            } catch (_: Throwable) {
+                0f
+            }
+        } else {
+            0f
+        }
+        cachedCornerRadius = if (resolved > 0f) resolved else DEFAULT_CORNER_DP * resources.displayMetrics.density
+        return cachedCornerRadius
+    }
+
     private fun recordRowColor(row: View?, view: View, drawableAlpha: Int, opacity: Float) {
         row ?: return
-        val color = (view.field("mTintColor") as? Int)?.takeIf { it != 0 } ?: view.field("mNormalColor") as? Int
+        val color = rowTint(view)
         if (color == null || drawableAlpha == 0) {
             rowColors.remove(row)
         } else {
@@ -337,10 +385,10 @@ object NotificationGlass {
         if (row.call("isPinned") == true && !GlassConfig.headsUpActive) return
         val surface = GlassConfig.surface(rowSurface(row.call("isPinned") == true, row.field("mOnKeyguard") == true))
 
-        val rowRadii = (row.field("mBackgroundNormal") as? View)
-            ?.field("mCornerRadii") as? FloatArray
-        val top = rowRadii?.getOrNull(0) ?: 0f
-        val radii = floatArrayOf(top, top, top, top, 0f, 0f, 0f, 0f)
+        val background = (row.field("mBackgroundNormal") as? View)?.field("mBackground") as? Drawable
+        val radii = cornerRadii(row, row, background, header.height, 0, 0)
+            ?: FloatArray(8) { defaultCornerRadius(row.resources) }
+        for (index in 4 until 8) radii[index] = 0f
 
         Guard.run("NotificationGlass.group_header_glass", Unit) {
             ComposeLiquidGlass.drawView(

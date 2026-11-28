@@ -28,7 +28,6 @@ enum class GlassToggle {
     SETTINGS_CARDS,
     INSTALLER_DIALOGS,
     KEYBOARD,
-    QS_MOTION,
     UNLOCK_RIPPLE,
     CHARGING_RIPPLE,
     SWITCH_PRESS,

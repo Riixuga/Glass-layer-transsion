@@ -36,7 +36,6 @@ object GlassPrefMapper {
         GlassToggle.SETTINGS_CARDS -> PrefKeys.SETTINGS_CARDS
         GlassToggle.INSTALLER_DIALOGS -> PrefKeys.INSTALLER_DIALOGS
         GlassToggle.KEYBOARD -> PrefKeys.KEYBOARD
-        GlassToggle.QS_MOTION -> PrefKeys.QS_MOTION
         GlassToggle.UNLOCK_RIPPLE -> PrefKeys.UNLOCK_RIPPLE
         GlassToggle.CHARGING_RIPPLE -> PrefKeys.CHARGING_RIPPLE
         GlassToggle.SWITCH_PRESS -> PrefKeys.SWITCH_PRESS

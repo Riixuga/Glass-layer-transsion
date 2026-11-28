@@ -112,8 +112,6 @@ object GlassConfig {
         private set
     var sliders = PrefKeys.DEFAULT_MODULE
         private set
-    var qsMotion = PrefKeys.DEFAULT_MODULE
-        private set
     var unlockRipple = PrefKeys.DEFAULT_MODULE
         private set
     var chargingRipple = PrefKeys.DEFAULT_MODULE
@@ -242,9 +240,6 @@ object GlassConfig {
     val slidersActive: Boolean
         get() = enabled && sliders
 
-    val qsMotionActive: Boolean
-        get() = enabled && qsMotion
-
     val unlockRippleActive: Boolean
         get() = enabled && unlockRipple
 
@@ -365,7 +360,6 @@ object GlassConfig {
         ) ?: BatterySaverBackground.SEMI_TRANSPARENT
         switchTint = percent(PrefKeys.SWITCH_TINT, PrefKeys.DEFAULT_SWITCH_TINT)
         sliders = ModulePrefs.boolean(PrefKeys.SLIDERS, PrefKeys.DEFAULT_MODULE)
-        qsMotion = ModulePrefs.boolean(PrefKeys.QS_MOTION, PrefKeys.DEFAULT_MODULE)
         unlockRipple = ModulePrefs.boolean(PrefKeys.UNLOCK_RIPPLE, PrefKeys.DEFAULT_MODULE)
         chargingRipple = ModulePrefs.boolean(PrefKeys.CHARGING_RIPPLE, PrefKeys.DEFAULT_MODULE)
         unlockRippleDurationMs = ModulePrefs.float(PrefKeys.UNLOCK_RIPPLE_DURATION, PrefKeys.DEFAULT_UNLOCK_RIPPLE_DURATION).toLong()

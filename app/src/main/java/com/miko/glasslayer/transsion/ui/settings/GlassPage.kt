@@ -149,15 +149,6 @@ enum class GlassPage(
         true,
         listOf(GlassLevel.POWER_MENU_TINT, GlassLevel.POWER_MENU_BUTTON_TINT, GlassLevel.POWER_MENU_ACCENT_TINT)
     ),
-    QS_MOTION(
-        R.string.mod_qs_motion,
-        R.string.page_qs_motion_title,
-        R.string.mod_qs_motion_summary,
-        GlassToggle.QS_MOTION,
-        null,
-        false,
-        emptyList()
-    ),
     UNLOCK_RIPPLE(
         R.string.mod_unlock_ripple,
         R.string.page_unlock_ripple_title,

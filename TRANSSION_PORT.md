@@ -19,6 +19,11 @@ and check which mods have hooks > 0.
 - NotificationGlass hooks `TrNotificationBackgroundView.onDraw` as well as the AOSP base class. The XOS subclass
   overrides `onDraw`, so hooking only the base class misses it. A per-thread guard prevents double drawing when the
   override calls super.
+- Notification corners: XOS leaves `mCornerRadii` at zero, so the radius is resolved from the background drawable,
+  then the row, then the platform `notification_corner_radius` (28dp fallback). Clipped rows keep square edges.
+- Notification tint is passed into the glass shader instead of being painted as an opaque path on top, which used to
+  wash the blur out on light (system) notification surfaces.
+- The QS "open animation" mod (QsOpenMotion) was removed, along with its setting, so opening the shade is instant.
 
 ## Diagnostics
 
