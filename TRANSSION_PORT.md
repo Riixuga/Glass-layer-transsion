@@ -20,6 +20,11 @@ and check which mods have hooks > 0.
   overrides `onDraw`, so hooking only the base class misses it. A per-thread guard prevents double drawing when the
   override calls super.
 
+## Diagnostics
+
+NotificationGlass logs each distinct event once (hook reached, or the exact reason glass is skipped). Check the hook
+report in the app or the LSPosed log, filter "NotificationGlass".
+
 ## Known conflicts / next work
 
 - XOS has its own glass/blur pipeline (`DepthUtil`, `TranBlurController`, `PanelBlurView`, and
