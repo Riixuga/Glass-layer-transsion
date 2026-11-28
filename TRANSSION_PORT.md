@@ -1,0 +1,36 @@
+# Glass Layer Transsion: port notes
+
+Package / applicationId: `com.miko.glasslayer.transsion`. Hook entry point: `...xposed.ModuleMain` (libxposed API 101+, scope: SystemUI).
+
+The module degrades gracefully: when a hook target does not exist on the device, that installer reports
+"no hooks matched" and stays inactive instead of crashing. Open the app, go to Status, request a hook report
+and check which mods have hooks > 0.
+
+## Status against TranSystemUI.apk (class and method names checked in dex, behaviour not yet tested on device)
+
+| Status | Mods |
+| --- | --- |
+| Targets found | BackGesture, BouncerScrim, ChargingRipple, DialogGlass, QsOpenMotion, SliderGlass, UnlockRipple, DisplayRootTracker, DozeTracker, TouchTracker |
+| Partly found, needs replacement hooks | QsTileGlass, NotificationGlass, VolumeGlass, VolumePanelGlass, PowerMenuGlass, BouncerGlass, LockscreenClockGlass, LockscreenShortcutGlass, MediaGlass, SwitchGlass, ButtonGlass, ShadeGlass |
+| Compose target missing, XOS uses View path | BrightnessGlass, QsFooterGlass, StatusBarChipGlass, TransitionGlass |
+
+## Done in this fork
+
+- NotificationGlass hooks `TrNotificationBackgroundView.onDraw` as well as the AOSP base class. The XOS subclass
+  overrides `onDraw`, so hooking only the base class misses it. A per-thread guard prevents double drawing when the
+  override calls super.
+
+## Known conflicts / next work
+
+- XOS has its own glass/blur pipeline (`DepthUtil`, `TranBlurController`, `PanelBlurView`, and
+  `TrNotificationBackgroundView.setLiquidGlassDrawable`). It can overlap with this module's glass on notifications and panels.
+- XOS View targets for the rewrites: `BrightnessSliderView` / `TrBrightnessSliderView` / `ToggleSeekBar` (brightness),
+  `ChipBackgroundContainer` / `OngoingPrivacyChip` (status bar chips), `TransitionAnimator` /
+  `GhostedViewTransitionAnimatorController` (transitions). The QS footer class still has to be located
+  (probably under `com.transsion.systemui.controlcenter`).
+- Volume: `TrVolumeDialogImpl`; power menu: `TrGlobalActionsDialogLite`.
+
+## Build
+
+Push to GitHub and run the "Build APK" workflow (JDK 21, AGP 9.5, compileSdk 37). Add the `KEYSTORE`,
+`KEYSTORE_PASSWORD`, `KEY_ALIAS` and `KEY_PASSWORD` secrets to keep a stable signing key.
