@@ -27,6 +27,7 @@ import com.miko.glasslayer.transsion.xposed.hook.hookAllBefore
 import com.miko.glasslayer.transsion.xposed.hook.hookMatching
 import com.miko.glasslayer.transsion.xposed.hook.hookMatchingAfter
 import com.miko.glasslayer.transsion.xposed.hook.setExtra
+import com.miko.glasslayer.transsion.xposed.hook.setField
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.WeakHashMap
@@ -56,6 +57,8 @@ object NotificationGlass {
     private val backgroundViews = Collections.newSetFromMap(WeakHashMap<View, Boolean>())
     private val rowColors = WeakHashMap<View, Int>()
     private val drawingBackground = ThreadLocal<View?>()
+    private val glassDrawnFlag = ThreadLocal<Boolean>()
+    private val noBackground = ColorDrawable(Color.TRANSPARENT)
     private val loggedEvents = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
     private val mainHandler = Handler(Looper.getMainLooper())
     private val tintPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -117,14 +120,26 @@ object NotificationGlass {
         if (view == null || drawingBackground.get() === view) return@hookMatching chain.proceed()
         note("onDraw reached on ${view.javaClass.simpleName}")
         drawingBackground.set(view)
+        glassDrawnFlag.set(false)
+        var stockGlass: Any? = null
         try {
             val canvas = chain.args.firstOrNull() as? Canvas
             if (canvas != null) {
                 backgroundViews.add(view)
                 drawNotificationGlass(view, canvas)
             }
+            // TrNotificationBackgroundView.onDraw draws its own LiquidGlassShadow (field glassDrawable) after the
+            // background. Take it out for this draw so it does not cover the glass drawn above; it is put back after.
+            if (glassDrawnFlag.get() == true) {
+                stockGlass = view.field("glassDrawable")
+                if (stockGlass != null) {
+                    view.setField("glassDrawable", null)
+                    note("XOS glassDrawable hidden while Glass Layer draws")
+                }
+            }
             chain.proceed()
         } finally {
+            if (stockGlass != null) view.setField("glassDrawable", stockGlass)
             drawingBackground.set(null)
         }
     }
@@ -153,9 +168,8 @@ object NotificationGlass {
     }
 
     private fun drawNotificationGlass(view: View, canvas: Canvas) {
-        val background = view.field("mBackground") as? Drawable ?: run {
-            note("skip: mBackground is null on ${view.javaClass.simpleName}")
-            return
+        val background = view.field("mBackground") as? Drawable ?: noBackground.also {
+            note("mBackground is null on ${view.javaClass.simpleName}, using stand-in (XOS draws via glassDrawable)")
         }
         val drawableAlpha = (view.field("mDrawableAlpha") as? Number)?.toInt() ?: 255
         val row = view.parent as? View
@@ -278,6 +292,7 @@ object NotificationGlass {
             background.alpha = (drawableAlpha * tintLevel).roundToInt().coerceIn(0, 255)
         }
         view.setExtra(NOTIFICATION_GLASS_FIELD, true)
+        glassDrawnFlag.set(true)
         note("glass drawn on $surfaceKey")
     }
 
