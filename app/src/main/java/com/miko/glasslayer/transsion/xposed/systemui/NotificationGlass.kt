@@ -222,16 +222,13 @@ object NotificationGlass {
             return
         }
 
-        var bottom = actualHeight
-        if (view.field("mBottomIsRounded") == true &&
-            view.field("mBottomAmountClips") == true
-        ) {
-            bottom -= clipBottom
-        }
+        // The glass keeps the full card height even when the row is clipped: the canvas clip below already cuts
+        // the row, so shrinking the shape only traded a real rounded corner for a square one.
+        val bottom = actualHeight
 
         // XOS (TrNotificationBackgroundView) keeps mCornerRadii at zero and rounds through its own drawable,
         // so the radius is recovered from the drawable or the row before falling back to the platform value.
-        val radii = cornerRadii(view, row, background, bottom, clipTop, clipBottom) ?: run {
+        val radii = cornerRadii(view, row, background, bottom) ?: run {
             note("skip: no corner radii")
             return
         }
@@ -245,7 +242,11 @@ object NotificationGlass {
                 canvas.clipRect(left, clipTop, right, actualHeight - clipBottom)
                 // The tint belongs inside the glass shader: painting it as an opaque path on top washed the
                 // blur out completely on light notification surfaces, which is what made those rows look flat.
-                val tint = rowTint(view)?.let { withOpacity(it, tintLevel * drawableAlpha / 255f) }
+                // It only replaces the colour layer; rows without one keep their stock tint through the alpha
+                // below, and tinting those here too was what turned them grey.
+                val tint = colorLayer?.let {
+                    rowTint(view)?.let { color -> withOpacity(color, tintLevel * drawableAlpha / 255f) }
+                }
                 ComposeLiquidGlass.drawView(
                     view,
                     canvas,
@@ -311,9 +312,7 @@ object NotificationGlass {
         view: View,
         row: View?,
         background: Drawable?,
-        height: Int,
-        clipTop: Int,
-        clipBottom: Int
+        height: Int
     ): FloatArray? {
         if (height <= 0) return null
         val stock = view.field("mCornerRadii") as? FloatArray
@@ -323,10 +322,7 @@ object NotificationGlass {
         }
         val limit = height / 2f
         for (index in radii.indices) radii[index] = radii[index].coerceIn(0f, limit)
-        if (clipTop > 0) {
-            for (index in 0 until 4) radii[index] = 0f
-        }
-        if (clipBottom > 0 || joinsRowBelow(row)) {
+        if (joinsRowBelow(row)) {
             for (index in 4 until 8) radii[index] = 0f
         }
         return radii
@@ -404,7 +400,7 @@ object NotificationGlass {
         val surface = GlassConfig.surface(rowSurface(row.call("isPinned") == true, row.field("mOnKeyguard") == true))
 
         val background = (row.field("mBackgroundNormal") as? View)?.field("mBackground") as? Drawable
-        val radii = cornerRadii(row, row, background, header.height, 0, 0)
+        val radii = cornerRadii(row, row, background, header.height)
             ?: FloatArray(8) { defaultCornerRadius(row.resources) }
         for (index in 4 until 8) radii[index] = 0f
 

@@ -22,7 +22,10 @@ and check which mods have hooks > 0.
 - Notification corners: XOS leaves `mCornerRadii` at zero, so the radius is resolved from the background drawable,
   then the row, then the platform `notification_corner_radius` (28dp fallback). Clipped rows keep square edges,
   and a row only keeps a square bottom when the next row in the same container starts where it ends, because XOS
-  leaves `mBottomIsRounded` false and trusting it squared the bottom of every card.
+  leaves `mBottomIsRounded` false and trusting it squared the bottom of every card. Clipped rows keep the full card
+  shape and are cut by the canvas clip instead of losing their corners, which is what squared the cards behind a stack.
+- Notification tint in the shader only replaces the background colour layer. Rows without one keep their stock
+  tint through the background alpha; tinting them in the shader too is what made the shade look grey.
 - Notification tint is passed into the glass shader instead of being painted as an opaque path on top, which used to
   wash the blur out on light (system) notification surfaces.
 - The QS "open animation" mod (QsOpenMotion) was removed, along with its setting, so opening the shade is instant.
