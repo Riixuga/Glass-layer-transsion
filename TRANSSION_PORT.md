@@ -59,10 +59,16 @@ report in the app or the LSPosed log, filter "NotificationGlass".
 
 ## Known conflicts / next work
 
-- Launcher status after `1.3.0-transsion.7` (hooks written from the dex, not yet seen on a device): the dock glass
-  depends on `TrHotseatBackgroundHelper` being the class that actually paints the pill on this build
-  (`mIsSmoothRoundBGSupport` / `mHotseatBgOverlay: SmoothRoundWidgetLayout` are the alternative path). If the dock is
-  still stock, filter the log for `LauncherGlass` and `SurfaceProbe` and report which classes attach.
+- Launcher status after `1.3.0-transsion.8` (hooks written from the dex, not yet seen on a device). The dex shows
+  `TrHotseat.onDraw` -> `super.onDraw` -> `TrHotseatBackgroundHelper.drawRoundRect(canvas, scale, columns, flag)`
+  guarded by `mIsSuportBackground`, so the helper path is real. `mHotseatBgOverlay: SmoothRoundWidgetLayout` is a
+  second layer that draws after `onDraw` and can bury the glass, so the hotseat is now hooked too: the overlay is
+  attached with `tintInGlass` (stock drawable alpha 0, tint inside the shader) whenever it owns a background, and the
+  helper path is skipped for that hotseat to avoid drawing the pill twice. The same `tintInGlass` flag is used for
+  folders, whose stock `mBackground` GradientDrawable was covering the glass.
+- Log line `LauncherGlass dock: supports=.. smoothRound=.. helper=.. overlay=..` reports which dock path this build
+  uses; `dock: glass attached on <class>` confirms the overlay took over. If nothing appears, the module is not loaded
+  in `com.transsion.launcher3` yet (scope change needs one reboot).
 - Launcher hook targets that are still untouched: `TrNewAZCategoryFolderBlurBackgroundController` (all-apps folder
   blur), `com.transsion.launcher3.gaussian.TrGaussianBlurHelper` (launcher's own gaussian blur),
   `com.android.launcher3.popup.PopupBlurHelper` (long-press popup) and `TrWorkSpace`.

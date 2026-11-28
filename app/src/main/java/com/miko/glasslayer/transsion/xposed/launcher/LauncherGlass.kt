@@ -17,23 +17,68 @@ import com.miko.glasslayer.transsion.xposed.systemui.GlassConfig
 import com.miko.glasslayer.transsion.xposed.systemui.ViewGlassUnderlay
 import io.github.libxposed.api.XposedInterface.Chain
 import java.util.Collections
+import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentHashMap
 
 // Glass for the parts of the launcher that live outside SystemUI.
 //
-// Dock: TrHotseatBackgroundHelper paints the dock pill itself with two Paints (fill + border) instead
-// of a background drawable, so the stock colours are cleared while the helper runs and the liquid
-// glass is drawn over the same rect on the same canvas. Folder: the open folder panel is an ordinary
-// view whose background is a GradientDrawable, so it goes through ViewGlassUnderlay like any card.
+// Dock: TrHotseat.onDraw calls TrHotseatBackgroundHelper.drawRoundRect, which paints the pill with two
+// Paints (fill + border) instead of a background drawable, so the stock colours are cleared while the
+// helper runs and the liquid glass is drawn over the same rect on the same canvas. Some XOS builds also
+// paint the pill from a separate overlay view (mHotseatBgOverlay) that draws after onDraw, which buried
+// the glass; that overlay is hooked too and, when it carries a background, it takes over the dock.
+// Folder: the open folder panel is an ordinary view whose background is a GradientDrawable, so it goes
+// through ViewGlassUnderlay like any card.
 object LauncherGlass {
 
     private const val DOCK_HELPER = "com.android.launcher3.TrHotseatBackgroundHelper"
+    private const val HOTSEAT = "com.android.launcher3.TrHotseat"
     private const val FOLDER = "com.android.launcher3.folder.Folder"
     private const val SURFACE = PrefKeys.NOTIFICATIONS
 
     private val logged = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+    private val overlayOwners = Collections.newSetFromMap(WeakHashMap<View, Boolean>())
 
-    fun install(): Int = installDock() + installFolder()
+    fun install(): Int = installHotseat() + installDock() + installFolder()
+
+    // XOS keeps the dock pill in an overlay view that is drawn after TrHotseat.onDraw, so anything the
+    // helper paints on the hotseat canvas ends up underneath it. The overlay is watched on every hotseat
+    // draw (it is initialised lazily) and, only when it actually owns a background, the helper path is
+    // skipped for that hotseat so the pill is not drawn twice.
+    private fun installHotseat(): Int {
+        val hotseat = HookEnv.findClass(HOTSEAT) ?: return 0
+        val draw = hotseat.findMethod("onDraw") ?: return 0
+        return if (draw.intercept { chain -> hotseatDrawn(chain) } != null) 1 else 0
+    }
+
+    private fun hotseatDrawn(chain: Chain): Any? {
+        val result = chain.proceed()
+        val hotseat = chain.thisObject as? View ?: return result
+        Guard.run(TAG_OVERLAY, Unit) {
+            val overlay = hotseat.field("mHotseatBgOverlay") as? View
+            val helper = hotseat.field("mHotseatBackgroundHelper")
+            note(
+                "dock: supports=${hotseat.field("mIsSuportBackground")} " +
+                    "smoothRound=${hotseat.field("mIsSmoothRoundBGSupport")} " +
+                    "helper=${helper != null} overlay=${overlay?.javaClass?.name ?: "none"}"
+            )
+            if (overlay == null || overlay.background == null) return@run
+            overlayOwners.add(hotseat)
+            if (ViewGlassUnderlay.isAttached(overlay)) return@run
+            // Stock pill hidden and tinted inside the shader: the overlay draws its own art above the
+            // hotseat canvas, so it has to be taken out of the frame instead of being dimmed.
+            ViewGlassUnderlay.attach(
+                overlay,
+                SURFACE,
+                { GlassConfig.glassAvailable },
+                { GlassConfig.notificationTint },
+                openEdges = false,
+                tintInGlass = true
+            )
+            note("dock: glass attached on ${overlay.javaClass.name}")
+        }
+        return result
+    }
 
     private fun installDock(): Int {
         val helper = HookEnv.findClass(DOCK_HELPER) ?: return 0
@@ -51,6 +96,7 @@ object LauncherGlass {
         if (canvas == null || hotseat == null || rect == null || rect.isEmpty || !GlassConfig.glassAvailable) {
             return chain.proceed()
         }
+        if (hotseat in overlayOwners) return chain.proceed()
         val fillColor = fill?.color
         val borderColor = border?.color
         fill?.color = Color.TRANSPARENT
@@ -111,7 +157,8 @@ object LauncherGlass {
                 SURFACE,
                 { GlassConfig.glassAvailable },
                 { GlassConfig.notificationTint },
-                openEdges = false
+                openEdges = false,
+                tintInGlass = true
             )
             note("folder: glass attached on ${view.javaClass.name}")
         }
@@ -123,4 +170,5 @@ object LauncherGlass {
 
     private const val TAG_DOCK = "LauncherGlass.dock"
     private const val TAG_FOLDER = "LauncherGlass.folder"
+    private const val TAG_OVERLAY = "LauncherGlass.hotseat"
 }
