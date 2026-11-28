@@ -16,6 +16,14 @@ and check which mods have hooks > 0.
 
 ## Done in this fork
 
+- The module now also loads in the launcher and wallpaper processes (`LauncherModule`, packages in
+  `META-INF/xposed/scope.list`). HiOS/XOS ship the dock, folders and the lockscreen wallpaper/clock in their own
+  APKs, so hooks installed inside SystemUI never reach them. Those processes get the class-agnostic installers
+  (`ViewGlassUnderlay`, `ButtonGlass`, `SliderGlass`, `SwitchGlass`) and keep live backdrop capture enabled, unlike
+  Settings where it is switched off.
+- `SurfaceProbe` logs the launcher/wallpaper view class names that look like glass surfaces (dock, folder, blur,
+  wallpaper, clock, ...) once each. It draws nothing; it exists so the launcher and wallpaper hooks can be pointed
+  at the real XOS classes after one run (filter the LSPosed log for `SurfaceProbe`).
 - NotificationGlass hooks `TrNotificationBackgroundView.onDraw` as well as the AOSP base class. The XOS subclass
   overrides `onDraw`, so hooking only the base class misses it. A per-thread guard prevents double drawing when the
   override calls super.
