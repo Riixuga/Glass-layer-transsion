@@ -20,7 +20,9 @@ and check which mods have hooks > 0.
   overrides `onDraw`, so hooking only the base class misses it. A per-thread guard prevents double drawing when the
   override calls super.
 - Notification corners: XOS leaves `mCornerRadii` at zero, so the radius is resolved from the background drawable,
-  then the row, then the platform `notification_corner_radius` (28dp fallback). Clipped rows keep square edges.
+  then the row, then the platform `notification_corner_radius` (28dp fallback). Clipped rows keep square edges,
+  and a row only keeps a square bottom when the next row in the same container starts where it ends, because XOS
+  leaves `mBottomIsRounded` false and trusting it squared the bottom of every card.
 - Notification tint is passed into the glass shader instead of being painted as an opaque path on top, which used to
   wash the blur out on light (system) notification surfaces.
 - The QS "open animation" mod (QsOpenMotion) was removed, along with its setting, so opening the shade is instant.

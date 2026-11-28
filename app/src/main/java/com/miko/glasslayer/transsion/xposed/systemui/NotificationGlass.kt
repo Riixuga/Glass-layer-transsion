@@ -12,6 +12,7 @@ import android.graphics.drawable.LayerDrawable
 import android.os.Handler
 import android.os.Looper
 import android.view.View
+import android.view.ViewGroup
 import androidx.core.graphics.ColorUtils
 import com.miko.glasslayer.transsion.data.source.PrefKeys
 import com.miko.glasslayer.transsion.xposed.glass.ComposeLiquidGlass
@@ -30,6 +31,7 @@ import com.miko.glasslayer.transsion.xposed.hook.setField
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.WeakHashMap
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 @SuppressLint("DiscouragedApi")
@@ -324,10 +326,26 @@ object NotificationGlass {
         if (clipTop > 0) {
             for (index in 0 until 4) radii[index] = 0f
         }
-        if (clipBottom > 0 || view.field("mBottomIsRounded") == false) {
+        if (clipBottom > 0 || joinsRowBelow(row)) {
             for (index in 4 until 8) radii[index] = 0f
         }
         return radii
+    }
+
+    // XOS keeps mBottomIsRounded at its default value, so the platform flag cannot tell whether a row ends
+    // a card; trusting it squared the bottom of every notification. The layout is used instead: when the next
+    // visible row in the same container starts exactly where this one ends, both rows form one card and the
+    // shared edge stays square, while separate cards keep their rounded bottom corners.
+    private fun joinsRowBelow(row: View?): Boolean {
+        val parent = row?.parent as? ViewGroup ?: return false
+        val edge = row.bottom
+        if (edge <= row.top) return false
+        for (index in 0 until parent.childCount) {
+            val child = parent.getChildAt(index)
+            if (child === row || child.visibility != View.VISIBLE || child.height <= 0) continue
+            if (abs(child.top - edge) <= 2) return true
+        }
+        return false
     }
 
     private fun drawableRadii(background: Drawable?): FloatArray? {
