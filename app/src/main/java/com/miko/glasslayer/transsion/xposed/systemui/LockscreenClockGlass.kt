@@ -35,6 +35,7 @@ object LockscreenClockGlass {
     private const val STYLE_SECTION = "${SystemUiModule.PACKAGE}.keyguard.ui.view.layout.sections.KeyguardClockStyleSection"
     private const val CLOCK_STYLE = "${SystemUiModule.PACKAGE}.clocks.ClockStyle"
     private const val CLOCK_EVENTS = "com.android.keyguard.ClockEventController"
+    private const val TR_CLOCK_VIEW = "com.transsion.keyguard.clock.ui.KeyguardClockView"
     private const val USER_SWITCHED = "android.intent.action.USER_SWITCHED"
     private const val EXTRA_USER = "android.intent.extra.user_handle"
     private const val MAX_SCALE_RES = "config_wallpaperMaxScale"
@@ -75,6 +76,11 @@ object LockscreenClockGlass {
             val clock = chain.thisObject.field("clockStyleView") ?: return@hookAllAfter
             customClocks.add(clock)
             (clock.field("currentClockView") as? View)?.let(::watchCustom)
+        }
+        // XOS/HiOS draw the lockscreen clock with their own view instead of the AOSP clock faces, so
+        // the stock binder hooks above never see it. Watch every instance the moment it is created.
+        hooks += HookEnv.findClass(TR_CLOCK_VIEW).hookAllAfter("<init>") { chain, _ ->
+            (chain.thisObject as? View)?.let(::watch)
         }
         hooks += LockWallpaperTracker.install(::onWallpaperChanged)
         hooks += HookEnv.findClass(CLOCK_STYLE).hookAllAfter("updateClockView") { chain, _ ->

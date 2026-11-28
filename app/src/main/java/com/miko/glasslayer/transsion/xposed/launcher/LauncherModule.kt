@@ -10,21 +10,17 @@ import com.miko.glasslayer.transsion.xposed.systemui.SwitchGlass
 import com.miko.glasslayer.transsion.xposed.systemui.ViewGlassUnderlay
 import java.util.concurrent.atomic.AtomicBoolean
 
-// HiOS/XOS keep the launcher (dock, folders) and the lockscreen wallpaper/clock in their own APKs,
-// so nothing hooked inside SystemUI ever reaches them. This module runs the same class-agnostic
-// installers in those processes; SurfaceProbe reports the class names of their glass surfaces so the
-// launcher and wallpaper mods can be pointed at the real views.
+// XOS keeps the launcher (dock, folders) in its own APK, so nothing hooked inside SystemUI ever
+// reaches it. The lockscreen clock itself lives in SystemUI (com.transsion.keyguard.clock), the
+// live-wallpaper APKs only ship the wallpaper catalogue. This module runs the launcher hooks plus
+// the class-agnostic installers in that process; SurfaceProbe reports unknown glass surfaces.
 object LauncherModule {
 
     val PACKAGES = setOf(
-        "com.transsion.hilauncher",
-        "com.transsion.XOSLauncher",
-        "com.transsion.launcher",
+        "com.transsion.launcher3",
         "com.android.launcher3",
-        "com.transsion.wallpaper",
-        "com.transsion.wallpaperpicker",
-        "com.transsion.keyguard",
-        "com.transsion.lockscreen"
+        "com.transsion.livewallpaper.page",
+        "com.transsion.livewallpaper.custompictorial"
     )
 
     private val started = AtomicBoolean(false)
@@ -34,6 +30,7 @@ object LauncherModule {
         "ButtonGlass" to ButtonGlass::install,
         "SliderGlass" to SliderGlass::install,
         "SwitchGlass" to SwitchGlass::install,
+        "LauncherGlass" to LauncherGlass::install,
         "SurfaceProbe" to SurfaceProbe::install
     )
 

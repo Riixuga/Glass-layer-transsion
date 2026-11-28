@@ -16,11 +16,25 @@ and check which mods have hooks > 0.
 
 ## Done in this fork
 
-- The module now also loads in the launcher and wallpaper processes (`LauncherModule`, packages in
-  `META-INF/xposed/scope.list`). HiOS/XOS ship the dock, folders and the lockscreen wallpaper/clock in their own
-  APKs, so hooks installed inside SystemUI never reach them. Those processes get the class-agnostic installers
+- The module now also loads in the launcher process (`LauncherModule`, packages in `META-INF/xposed/scope.list`).
+  The real package names, read from the shipped APKs, are `com.transsion.launcher3` (XOS Launcher 17.3.0.505),
+  `com.transsion.livewallpaper.page` (Wallpapers 1.0.16.344) and `com.transsion.livewallpaper.custompictorial`
+  (Custom Pictorial 1.0.16.160). The earlier guesses (`com.transsion.hilauncher`, `com.transsion.wallpaper`, ...)
+  matched nothing, so the launcher looked unhooked. Those processes get the class-agnostic installers
   (`ViewGlassUnderlay`, `ButtonGlass`, `SliderGlass`, `SwitchGlass`) and keep live backdrop capture enabled, unlike
   Settings where it is switched off.
+- The lockscreen clock is **not** in the wallpaper APKs: the live-wallpaper packages only ship the wallpaper
+  catalogue. The clock is `com.transsion.keyguard.clock.ui.KeyguardClockView` (a `RelativeLayout`) inside
+  `com.android.systemui` (classes3.dex), created by a `(Context, ClockInfo) -> KeyguardClockView` factory.
+  `LockscreenClockGlass` now watches that view from its constructor, so the existing wallpaper-mask glass runs on it.
+- `LauncherGlass` (launcher process) draws the two surfaces the user asked for:
+  - Dock / dockbar: `com.android.launcher3.TrHotseatBackgroundHelper.drawRoundRect(Canvas, float, int, boolean)`
+    paints the pill with `fillPaint` + `borderPaint` instead of a background drawable. The hook clears both colours
+    for the duration of the call and draws `ComposeLiquidGlass.drawView` over the helper's own `rectF`, with the
+    radius from `getThirdRadius()` clamped to half the short side.
+  - Folder: `com.android.launcher3.folder.Folder` overrides `getBackground()` to return its `mBackground`
+    `GradientDrawable`, so the open folder panel is attached to `ViewGlassUnderlay` on `onAttachedToWindow` and gets
+    the same treatment as a SystemUI card (stock alpha reduced, glass drawn underneath, radius from the drawable).
 - `SurfaceProbe` logs the launcher/wallpaper view class names that look like glass surfaces (dock, folder, blur,
   wallpaper, clock, ...) once each. It draws nothing; it exists so the launcher and wallpaper hooks can be pointed
   at the real XOS classes after one run (filter the LSPosed log for `SurfaceProbe`).
@@ -44,6 +58,14 @@ NotificationGlass logs each distinct event once (hook reached, or the exact reas
 report in the app or the LSPosed log, filter "NotificationGlass".
 
 ## Known conflicts / next work
+
+- Launcher status after `1.3.0-transsion.7` (hooks written from the dex, not yet seen on a device): the dock glass
+  depends on `TrHotseatBackgroundHelper` being the class that actually paints the pill on this build
+  (`mIsSmoothRoundBGSupport` / `mHotseatBgOverlay: SmoothRoundWidgetLayout` are the alternative path). If the dock is
+  still stock, filter the log for `LauncherGlass` and `SurfaceProbe` and report which classes attach.
+- Launcher hook targets that are still untouched: `TrNewAZCategoryFolderBlurBackgroundController` (all-apps folder
+  blur), `com.transsion.launcher3.gaussian.TrGaussianBlurHelper` (launcher's own gaussian blur),
+  `com.android.launcher3.popup.PopupBlurHelper` (long-press popup) and `TrWorkSpace`.
 
 - XOS has its own glass/blur pipeline (`DepthUtil`, `TranBlurController`, `PanelBlurView`, and
   `TrNotificationBackgroundView.setLiquidGlassDrawable`). It can overlap with this module's glass on notifications and panels.

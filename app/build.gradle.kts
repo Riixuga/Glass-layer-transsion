@@ -19,7 +19,7 @@ android {
         minSdk = 36
         targetSdk = 37
         versionCode = 7
-        versionName = "1.3.0-transsion.6"
+        versionName = "1.3.0-transsion.7"
     }
 
     val keystorePropertiesFile = rootProject.file("keystore.properties")
