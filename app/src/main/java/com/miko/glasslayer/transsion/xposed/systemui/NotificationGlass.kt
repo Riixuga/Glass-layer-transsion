@@ -28,6 +28,7 @@ import com.miko.glasslayer.transsion.xposed.hook.hookMatching
 import com.miko.glasslayer.transsion.xposed.hook.hookMatchingAfter
 import com.miko.glasslayer.transsion.xposed.hook.setExtra
 import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 import java.util.WeakHashMap
 import kotlin.math.roundToInt
 
@@ -55,6 +56,7 @@ object NotificationGlass {
     private val backgroundViews = Collections.newSetFromMap(WeakHashMap<View, Boolean>())
     private val rowColors = WeakHashMap<View, Int>()
     private val drawingBackground = ThreadLocal<View?>()
+    private val loggedEvents = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
     private val mainHandler = Handler(Looper.getMainLooper())
     private val tintPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val tintPath = Path()
@@ -113,6 +115,7 @@ object NotificationGlass {
     private fun hookBackgroundDraw(type: Class<*>?): Int = type.hookMatching(Regex.fromLiteral("onDraw")) { chain ->
         val view = chain.thisObject as? View
         if (view == null || drawingBackground.get() === view) return@hookMatching chain.proceed()
+        note("onDraw reached on ${view.javaClass.simpleName}")
         drawingBackground.set(view)
         try {
             val canvas = chain.args.firstOrNull() as? Canvas
@@ -124,6 +127,12 @@ object NotificationGlass {
         } finally {
             drawingBackground.set(null)
         }
+    }
+
+    // Diagnostics for XOS bring-up: each distinct event is logged once, so the hook report / LSPosed log
+    // shows whether the draw hook is reached and, if glass is skipped, exactly why.
+    private fun note(event: String) {
+        if (loggedEvents.add(event)) HookEnv.log("NotificationGlass: $event")
     }
 
     fun refresh() {
@@ -144,7 +153,10 @@ object NotificationGlass {
     }
 
     private fun drawNotificationGlass(view: View, canvas: Canvas) {
-        val background = view.field("mBackground") as? Drawable ?: return
+        val background = view.field("mBackground") as? Drawable ?: run {
+            note("skip: mBackground is null on ${view.javaClass.simpleName}")
+            return
+        }
         val drawableAlpha = (view.field("mDrawableAlpha") as? Number)?.toInt() ?: 255
         val row = view.parent as? View
 
@@ -176,17 +188,27 @@ object NotificationGlass {
         }
 
         if (!active) {
+            note("skip: inactive on $surfaceKey (enabled=$enabled, stockHidden=$stockHidden, expandedGroup=$expandedGroup)")
             recordRowColor(row, view, if (stockHidden) 0 else drawableAlpha, 1f)
             restoreStock(view, background, colorLayer, drawableAlpha)
             return
         }
 
         recordRowColor(row, view, drawableAlpha, tintLevel)
-        val actualHeight = view.field("mActualHeight") as? Int ?: return
+        val actualHeight = view.field("mActualHeight") as? Int ?: run {
+            note("skip: mActualHeight missing")
+            return
+        }
         val clipTop = view.field("mClipTopAmount") as? Int ?: 0
         val clipBottom = view.field("mClipBottomAmount") as? Int ?: 0
-        val radii = view.field("mCornerRadii") as? FloatArray ?: return
-        if (radii.size < 8 || clipTop + clipBottom >= actualHeight) return
+        val radii = view.field("mCornerRadii") as? FloatArray ?: run {
+            note("skip: mCornerRadii missing")
+            return
+        }
+        if (radii.size < 8 || clipTop + clipBottom >= actualHeight) {
+            note("skip: bad radii/clip (radii=${radii.size}, clip=${clipTop + clipBottom}, height=$actualHeight)")
+            return
+        }
 
         var bottom = actualHeight
         if (view.field("mBottomIsRounded") == true &&
@@ -240,6 +262,7 @@ object NotificationGlass {
         }
 
         if (!drawn) {
+            note("skip: ComposeLiquidGlass.drawView returned false on $surfaceKey")
             recordRowColor(row, view, drawableAlpha, 1f)
             restoreStock(view, background, colorLayer, drawableAlpha)
             return
@@ -255,6 +278,7 @@ object NotificationGlass {
             background.alpha = (drawableAlpha * tintLevel).roundToInt().coerceIn(0, 255)
         }
         view.setExtra(NOTIFICATION_GLASS_FIELD, true)
+        note("glass drawn on $surfaceKey")
     }
 
     private fun restoreStock(view: View, background: Drawable, colorLayer: GradientDrawable?, drawableAlpha: Int) {
