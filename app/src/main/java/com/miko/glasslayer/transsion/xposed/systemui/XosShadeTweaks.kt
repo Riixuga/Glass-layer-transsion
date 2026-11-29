@@ -5,9 +5,6 @@ import android.content.res.Configuration
 import android.content.res.Resources
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Paint
-import android.graphics.Path
-import android.graphics.RectF
 import android.view.View
 import android.view.WindowManager
 import com.miko.glasslayer.transsion.xposed.hook.HookEnv
@@ -53,9 +50,6 @@ object XosShadeTweaks {
     private const val LIGHT_THRESHOLD = 0.5
     private const val LIGHT_FACTOR = 0.45f
 
-    // Notification card dim, relative to the panel dim, so the one shade-dim slider controls it too.
-    private const val CARD_TO_DIM = 0.45f
-    private const val TR_BACKGROUND_VIEW = "com.android.systemui.statusbar.notification.row.TrNotificationBackgroundView"
 
     private const val RENDERSCRIPT_BLUR = "android.renderscript.ScriptIntrinsicBlur"
     private const val STATIC_BLUR_HELPER = "com.transsion.systemui.blur.StaticBlurHelper"
@@ -71,7 +65,6 @@ object XosShadeTweaks {
     private val SHADE_SCRIM_STATES = setOf("SHADE_LOCKED", "UNLOCKED")
 
     private val seen = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
-    private val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
 
     // Last ScrimController state, written on every scrim update and read by the tint and dim hooks.
     @Volatile
@@ -207,23 +200,6 @@ object XosShadeTweaks {
             }
         }
 
-        // 11. Notification cards: a light dim over the card background, drawn after the stock background, so the white
-        //     text on top stays readable. Dark theme, shade open only. Follows the card's rounded corners.
-        hooks += HookEnv.findClass(TR_BACKGROUND_VIEW).hookAll("onDraw") { chain ->
-            val result = chain.proceed()
-            val view = chain.thisObject as? View
-            val canvas = chain.args.getOrNull(0) as? Canvas
-            if (GlassConfig.isActive && shadeOpen && view != null && canvas != null && view.isShown && isDark(view.context)) {
-                val alpha = (dimAlpha() * CARD_TO_DIM * view.alpha).roundToInt()
-                if (alpha > 0) {
-                    cardPaint.color = Color.argb(alpha, 0, 0, 0)
-                    canvas.drawPath(cardPath(view), cardPaint)
-                    noteOnce("card-dim", "notification card dim drawn (alpha $alpha)")
-                }
-            }
-            result
-        }
-
         // 9. Union (GPU) tint. Dark path: black on both screens. Light path (home only, bright wallpaper): black on the
         //    first two layers and cleared on the third, which carries the grey. Light path on the lock screen: cleared,
         //    because it arrives about a second after the dark path and made the lock screen darker in steps.
@@ -304,21 +280,6 @@ object XosShadeTweaks {
             (Color.green(color) * LIGHT_FACTOR).roundToInt(),
             (Color.blue(color) * LIGHT_FACTOR).roundToInt()
         )
-    }
-
-    // Card outline in view coordinates, with the card's own corner radii when XOS exposes them.
-    private fun cardPath(view: View): Path {
-        val width = (view.field("mActualWidth") as? Int)?.takeIf { it > 0 } ?: view.width
-        val height = (view.field("mActualHeight") as? Int)?.takeIf { it > 0 } ?: view.height
-        val rect = RectF(0f, 0f, width.toFloat(), height.toFloat())
-        val radii = view.field("mCornerRadii") as? FloatArray
-        val path = Path()
-        if (radii != null && radii.size >= 8) {
-            path.addRoundRect(rect, radii, Path.Direction.CW)
-        } else {
-            path.addRect(rect, Path.Direction.CW)
-        }
-        return path
     }
 
     // Black with the stock colour's alpha, scaled so that full alpha becomes tintAlpha(). Alpha 0 stays 0, so a
