@@ -204,7 +204,12 @@ object NotificationGlass {
         }
 
         if (!active) {
-            note("skip: inactive on $surfaceKey (enabled=$enabled, stockHidden=$stockHidden, expandedGroup=$expandedGroup)")
+            note(
+                "skip: inactive on $surfaceKey (enabled=$enabled, stockHidden=$stockHidden, " +
+                    "expandedGroup=$expandedGroup, module=${GlassConfig.isActive}, " +
+                    "notifications=${GlassConfig.notifications}, headsUp=${GlassConfig.headsUp}, " +
+                    "keyguard=${GlassConfig.lockscreenNotifications}, onKeyguard=$onKeyguard)"
+            )
             recordRowColor(row, view, if (stockHidden) 0 else drawableAlpha, 1f)
             restoreStock(view, background, colorLayer, drawableAlpha)
             return

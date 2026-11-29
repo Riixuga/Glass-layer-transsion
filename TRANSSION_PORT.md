@@ -57,6 +57,20 @@ and check which mods have hooks > 0.
 NotificationGlass logs each distinct event once (hook reached, or the exact reason glass is skipped). Check the hook
 report in the app or the LSPosed log, filter "NotificationGlass".
 
+## `1.3.0-transsion.9`
+
+- Dock, root cause found in the launcher dex: `SmoothRoundWidgetLayout` (the `mHotseatBgOverlay` instance) fills its
+  own canvas with `getContext().getColor(mDefaultBgColor)` at the start of `dispatchDraw`, then draws its children and
+  restores. That fill is what covered the glass, even after the overlay background was hidden by `tintInGlass`. The
+  overlay's `dispatchDraw` is now replaced with `ViewGroup.dispatchDraw` (reflection, same instance) while glass is
+  available, so the icons still draw and only the stock fill disappears. The stock background is still hidden through
+  `ViewGlassUnderlay`. Log: `dock: stock fill skipped on the overlay`.
+- Folder: glass is now attached to `Folder.mBackground` (the `FolderPagedView` panel) as well as to `Folder` itself.
+- Notification rows in the shade are still skipped by their own surface flag: the report shows
+  `enabled=false` for `notifications` and `lockscreen_notifications` while heads-up works, i.e. the module is being told
+  those two pages are off. The skip line now prints every input (`module`, `notifications`, `headsUp`, `keyguard`,
+  `onKeyguard`) so a single log settles it.
+
 ## Known conflicts / next work
 
 - Launcher status after `1.3.0-transsion.8` (hooks written from the dex, not yet seen on a device). The dex shows

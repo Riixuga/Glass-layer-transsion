@@ -18,8 +18,8 @@ android {
         applicationId = "com.miko.glasslayer.transsion"
         minSdk = 36
         targetSdk = 37
-        versionCode = 8
-        versionName = "1.3.0-transsion.8"
+        versionCode = 9
+        versionName = "1.3.0-transsion.9"
     }
 
     val keystorePropertiesFile = rootProject.file("keystore.properties")

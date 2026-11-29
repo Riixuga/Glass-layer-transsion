@@ -5,6 +5,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.view.View
+import android.view.ViewGroup
 import com.miko.glasslayer.transsion.data.source.PrefKeys
 import com.miko.glasslayer.transsion.xposed.glass.ComposeLiquidGlass
 import com.miko.glasslayer.transsion.xposed.hook.Guard
@@ -25,8 +26,10 @@ import java.util.concurrent.ConcurrentHashMap
 // Dock: TrHotseat.onDraw calls TrHotseatBackgroundHelper.drawRoundRect, which paints the pill with two
 // Paints (fill + border) instead of a background drawable, so the stock colours are cleared while the
 // helper runs and the liquid glass is drawn over the same rect on the same canvas. Some XOS builds also
-// paint the pill from a separate overlay view (mHotseatBgOverlay) that draws after onDraw, which buried
-// the glass; that overlay is hooked too and, when it carries a background, it takes over the dock.
+// paint the pill from a separate overlay view (mHotseatBgOverlay, a SmoothRoundWidgetLayout) that draws
+// after onDraw. That overlay fills its own canvas with mDefaultBgColor in dispatchDraw, so the glass drawn
+// under it was painted over even after its background was hidden. Its dispatchDraw is therefore replaced
+// with the ViewGroup one: the icons still draw, only the stock fill goes away.
 // Folder: the open folder panel is an ordinary view whose background is a GradientDrawable, so it goes
 // through ViewGlassUnderlay like any card.
 object LauncherGlass {
@@ -34,12 +37,40 @@ object LauncherGlass {
     private const val DOCK_HELPER = "com.android.launcher3.TrHotseatBackgroundHelper"
     private const val HOTSEAT = "com.android.launcher3.TrHotseat"
     private const val FOLDER = "com.android.launcher3.folder.Folder"
+    private const val OVERLAY_LAYOUT = "com.transsion.launcher3.widgets.view.SmoothRoundWidgetLayout"
     private const val SURFACE = PrefKeys.NOTIFICATIONS
 
     private val logged = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
     private val overlayOwners = Collections.newSetFromMap(WeakHashMap<View, Boolean>())
+    private val overlays = Collections.newSetFromMap(WeakHashMap<View, Boolean>())
 
-    fun install(): Int = installHotseat() + installDock() + installFolder()
+    // ViewGroup.dispatchDraw, invoked on the overlay to draw its children without the stock colour fill.
+    private val superDispatch: java.lang.reflect.Method? = try {
+        ViewGroup::class.java.getDeclaredMethod("dispatchDraw", Canvas::class.java).apply { isAccessible = true }
+    } catch (_: Throwable) {
+        null
+    }
+
+    fun install(): Int = installHotseat() + installOverlay() + installDock() + installFolder()
+
+    private fun installOverlay(): Int {
+        val type = HookEnv.findClass(OVERLAY_LAYOUT) ?: return 0
+        val draw = type.findMethod("dispatchDraw") ?: return 0
+        return if (draw.intercept { overlayDispatch(it) } != null) 1 else 0
+    }
+
+    private fun overlayDispatch(chain: Chain): Any? {
+        val view = chain.thisObject as? View
+        val canvas = chain.args.firstOrNull() as? Canvas
+        val superDraw = superDispatch
+        if (view == null || canvas == null || superDraw == null || view !in overlays ||
+            !GlassConfig.glassAvailable
+        ) {
+            return chain.proceed()
+        }
+        note("dock: stock fill skipped on the overlay")
+        return superDraw.invoke(view, canvas)
+    }
 
     // XOS keeps the dock pill in an overlay view that is drawn after TrHotseat.onDraw, so anything the
     // helper paints on the hotseat canvas ends up underneath it. The overlay is watched on every hotseat
@@ -63,6 +94,7 @@ object LauncherGlass {
                     "helper=${helper != null} overlay=${overlay?.javaClass?.name ?: "none"}"
             )
             if (overlay == null || overlay.background == null) return@run
+            overlays.add(overlay)
             overlayOwners.add(hotseat)
             if (ViewGlassUnderlay.isAttached(overlay)) return@run
             // Stock pill hidden and tinted inside the shader: the overlay draws its own art above the
@@ -151,16 +183,20 @@ object LauncherGlass {
 
     private fun attachFolder(view: View) {
         Guard.run(TAG_FOLDER, Unit) {
-            if (ViewGlassUnderlay.isAttached(view)) return@run
-            ViewGlassUnderlay.attach(
-                view,
-                SURFACE,
-                { GlassConfig.glassAvailable },
-                { GlassConfig.notificationTint },
-                openEdges = false,
-                tintInGlass = true
-            )
-            note("folder: glass attached on ${view.javaClass.name}")
+            // Folder is only the container; the panel itself is the FolderPagedView behind it (mBackground).
+            val panel = view.field("mBackground") as? View
+            listOfNotNull(view, panel).forEach { target ->
+                if (ViewGlassUnderlay.isAttached(target)) return@forEach
+                ViewGlassUnderlay.attach(
+                    target,
+                    SURFACE,
+                    { GlassConfig.glassAvailable },
+                    { GlassConfig.notificationTint },
+                    openEdges = false,
+                    tintInGlass = true
+                )
+                note("folder: glass attached on ${target.javaClass.name}")
+            }
         }
     }
 
