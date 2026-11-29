@@ -46,6 +46,10 @@ object XosShadeTweaks {
     // alpha, so it fades out with the panel instead of staying behind after the shade is closed.
     private const val DIM_ALPHA = 142
 
+    // Off by default: the union tint already darkens both the lock screen and the home screen, and stacking the panel
+    // dim on top made the shade too dark. Set to true to use the panel dim instead of, or in addition to, the tint.
+    private const val PANEL_DIM_ENABLED = false
+
     // Strength of the black union tint in dark theme, 255 = full. Each stock colour keeps its own alpha, scaled to this
     // value. A colour XOS clears (alpha 0) stays clear, so the tint goes away when the shade is closed.
     private const val DARK_TINT_ALPHA = 122
@@ -150,7 +154,9 @@ object XosShadeTweaks {
             val view = chain.thisObject as? View
             val canvas = chain.args.getOrNull(0) as? Canvas
             val result = chain.proceed()
-            if (GlassConfig.isActive && shadeOpen && view != null && canvas != null && view.isShown && isDark(view.context)) {
+            if (PANEL_DIM_ENABLED && GlassConfig.isActive && shadeOpen && view != null && canvas != null &&
+                view.isShown && isDark(view.context)
+            ) {
                 val alpha = (DIM_ALPHA * view.alpha).roundToInt()
                 if (alpha > 0) {
                     canvas.drawColor(Color.argb(alpha, 0, 0, 0))
@@ -201,20 +207,20 @@ object XosShadeTweaks {
             }
         }
 
-        // Dynamic: enableDynamicBlendColorDark / Light (m1, s1, e1, m2, s2, e2, m3, s3, e3). Start/end colours are args
-        // 1, 2, 4, 5. The blend modes stay as XOS set them.
+        // Dynamic: enableDynamicBlendColorDark / Light (m1, s1, e1, m2, s2, e2, m3, s3, e3). Start/end colours of all
+        // three layers are args 1, 2, 4, 5, 7, 8. The blend modes stay as XOS set them.
         hooks += union.hookAll("enableDynamicBlendColorDark") { chain ->
             if (!GlassConfig.isActive || !shadeOpen || !systemIsDark() || chain.args.size != 9) return@hookAll chain.proceed()
             chain.proceedWithArgs { args ->
                 noteOnce("dynamic-dark", "dynamic dark tint before: ${args.joinToString { hexOf(it) }}")
-                for (i in intArrayOf(1, 2, 4, 5)) args[i] = darkTint(args[i] as? Int ?: 0)
+                for (i in intArrayOf(1, 2, 4, 5, 7, 8)) args[i] = darkTint(args[i] as? Int ?: 0)
             }
         }
         hooks += union.hookAll("enableDynamicBlendColorLight") { chain ->
             if (!GlassConfig.isActive || !shadeOpen || !systemIsDark() || chain.args.size != 9) return@hookAll chain.proceed()
             chain.proceedWithArgs { args ->
                 noteOnce("dynamic-light", "dynamic light tint before: ${args.joinToString { hexOf(it) }}")
-                for (i in intArrayOf(1, 2, 4, 5)) args[i] = darkTint(args[i] as? Int ?: 0)
+                for (i in intArrayOf(1, 2, 4, 5, 7, 8)) args[i] = darkTint(args[i] as? Int ?: 0)
             }
         }
 
