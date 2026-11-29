@@ -65,6 +65,9 @@ object XosShadeTweaks {
     private val SHADE_SCRIM_STATES = setOf("SHADE_LOCKED", "UNLOCKED")
     private const val SHADE_OPEN_ALPHA = 0.01f
 
+    // Scales the stock scrim alpha on the home screen (1.0 = stock). Lower = lighter, higher = darker.
+    private const val HOME_SCRIM_ALPHA_SCALE = 1.0f
+
     private val seen = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
 
     // True only while the notification shade is open, read from the behind scrim. The tint and the dim are applied
@@ -174,16 +177,28 @@ object XosShadeTweaks {
             chain.proceed()
         }
 
-        // 8b. Shade-open state. The behind scrim is visible in a shade state (SHADE_LOCKED on the lock screen, UNLOCKED on
-        //     the home screen) only while the notification shade is expanded. The same states are used by ShadeGlass.
+        // 8b. Shade-open state, read from the behind scrim. On the home screen (UNLOCKED) the scrims are the shade's dim
+        //     layer, and XOS tints them grey. There the colour is replaced with black and the alpha is kept (scaled by
+        //     HOME_SCRIM_ALPHA_SCALE). The lock screen (SHADE_LOCKED) is not changed here, it already has the panel dim.
         hooks += HookEnv.findClass(SCRIM_CONTROLLER).hookAll("updateScrimColor") { chain ->
             val scrim = chain.args.firstOrNull { it is View }
             val alpha = chain.args.firstOrNull { it is Float } as? Float ?: 0f
-            if (scrim != null && scrim === chain.thisObject.field("mScrimBehind")) {
-                val state = chain.thisObject.field("mState")?.toString()
-                shadeOpen = state in SHADE_SCRIM_STATES && alpha > SHADE_OPEN_ALPHA
+            val state = chain.thisObject.field("mState")?.toString()
+            val isBehind = scrim != null && scrim === chain.thisObject.field("mScrimBehind")
+            val isNotifications = scrim != null && scrim === chain.thisObject.field("mNotificationsScrim")
+            if (isBehind) shadeOpen = state in SHADE_SCRIM_STATES && alpha > SHADE_OPEN_ALPHA
+            if (!GlassConfig.isActive || state != "UNLOCKED" || !systemIsDark() || !(isBehind || isNotifications)) {
+                return@hookAll chain.proceed()
             }
-            chain.proceed()
+            chain.proceedWithArgs { args ->
+                val colorIndex = args.indexOfFirst { it is Int }
+                val alphaIndex = args.indexOfFirst { it is Float }
+                if (colorIndex < 0) return@proceedWithArgs
+                val stock = args[colorIndex] as Int
+                args[colorIndex] = Color.BLACK
+                if (alphaIndex >= 0) args[alphaIndex] = (args[alphaIndex] as Float) * HOME_SCRIM_ALPHA_SCALE
+                noteOnce("home-scrim", "home scrim colour ${hexOf(stock)} -> black, alpha x $HOME_SCRIM_ALPHA_SCALE")
+            }
         }
 
         // 9. Union (GPU) tint. Dark paths get the black tint. Light paths are cleared to transparent, because they carry
