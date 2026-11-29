@@ -333,4 +333,7 @@
     <string name="developer_url" translatable="false">https://github.com/Mahmud0808</string>
     <string name="source_url" translatable="false">https://github.com/Mahmud0808/GlassLayer</string>
     <string name="support_url" translatable="false">https://buymeacoffee.com/drdisagree</string>
+    <string name="level_xos_shade_dim">XOS shade dim</string>
+    <string name="level_xos_shade_blur">XOS shade blur</string>
+    <string name="level_xos_shade_home_tint">Home shade tint</string>
 </resources>
