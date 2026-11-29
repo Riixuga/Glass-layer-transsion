@@ -66,10 +66,32 @@ report in the app or the LSPosed log, filter "NotificationGlass".
   available, so the icons still draw and only the stock fill disappears. The stock background is still hidden through
   `ViewGlassUnderlay`. Log: `dock: stock fill skipped on the overlay`.
 - Folder: glass is now attached to `Folder.mBackground` (the `FolderPagedView` panel) as well as to `Folder` itself.
-- Notification rows in the shade are still skipped by their own surface flag: the report shows
+- Notification rows in the shade were skipped by their own surface flag: the report shows
   `enabled=false` for `notifications` and `lockscreen_notifications` while heads-up works, i.e. the module is being told
   those two pages are off. The skip line now prints every input (`module`, `notifications`, `headsUp`, `keyguard`,
   `onKeyguard`) so a single log settles it.
+
+## `1.3.0-transsion.10`
+
+Hook positions taken from the launcher-glass module that was hand-written for this ROM (`com.riixuga.launcherglass`,
+`1.0`), read back from its dex:
+
+- Dock: the visible pill is `TrHotseat.mHotseatBgOverlay`, a `SmoothRoundWidgetLayout` added under the hotseat. Its
+  `draw` only clips and then delegates, and its `dispatchDraw` fills the whole canvas with
+  `context.getColor(mDefaultBgColor)` — that fill is what covered the glass. `LauncherGlass` now hooks
+  `SmoothRoundWidgetLayout.draw`, and for a view whose parent chain contains `Hotseat` it draws the glass from the
+  overlay's own canvas and returns without the stock frame, so no per-frame reflection into `dispatchDraw` is needed
+  anymore. Radius comes from `mCornerRadius`, clamped to half the short side. Log: `dock: glass drawn on the hotseat overlay`.
+- Dock fallback (`TrHotseatBackgroundHelper.drawRoundRect`) is still hooked for builds without the overlay, and its
+  two Paints are cleared while the hotseat owns an overlay so the pill is not painted twice. The hotseat `onDraw`
+  hook now only records `mIsSuportBackground` / `mIsSmoothRoundBGSupport` / `mHotseatBgOverlay` for diagnostics.
+- Folder icon: `FolderIcon.drawBackground(Canvas)` (inherited by `TrFolderIcon`) is the method that paints the tile's
+  preview background. The glass is drawn there over the bounds the preview background reports through `getBounds`,
+  and the stock shape is skipped for that frame. `TrFolderIcon.isUnionEnable()` now returns `false` so XOS's own
+  union effect does not paint behind the glass. Log: `folder: glass drawn on the folder tile`.
+- `TrUnionGaussianBlurHelper.disableCrossWindowBlur(View)` and `disableUnionBlur(View)` are called once per replaced
+  view; without that the launcher's own cross-window blur sits behind the glass and reads as a grey panel.
+- The open folder panel (`Folder` / `Folder.mBackground`) keeps the underlay attachment from `.9`.
 
 ## Known conflicts / next work
 
