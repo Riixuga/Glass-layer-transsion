@@ -153,7 +153,7 @@ object ShadeGlass {
 
     private fun panelAlpha(): Float =
         if (WindowBlurState.enabled || GlassConfig.batterySaverBackground == BatterySaverBackground.KEEP_TINT) {
-            GlassConfig.backgroundDim
+            0f
         } else {
             SEMI_TRANSPARENT_ALPHA
         }
@@ -176,7 +176,7 @@ object ShadeGlass {
 
     private fun scrimAlpha(scrim: Any, alpha: Float): Float {
         if (WindowBlurState.enabled || GlassConfig.batterySaverBackground == BatterySaverBackground.KEEP_TINT) {
-            return alpha * GlassConfig.backgroundDim
+            return 0f
         }
         return expansionOf(scrim, alpha) * SEMI_TRANSPARENT_ALPHA
     }
