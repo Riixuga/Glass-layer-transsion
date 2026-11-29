@@ -39,17 +39,11 @@ import kotlin.math.roundToInt
  */
 object XosShadeTweaks {
 
-    // Multipliers on the stock XOS values (1.0 = stock). Lower = less blur.
-    private const val PANEL_BLUR_SCALE = 0.3f
-    private const val WINDOW_BLUR_SCALE = 0.4f
     private const val RENDERSCRIPT_MAX = 25f
-
-    // Black dim over the blurred panel in dark theme, 0 = none, 255 = solid black. Multiplied by the panel's alpha.
-    private const val DIM_ALPHA = 142
     private const val PANEL_DIM_ENABLED = true
 
-    // Strength of the black union tint in dark theme, 255 = full. Each stock colour keeps its own alpha, scaled to this.
-    private const val DARK_TINT_ALPHA = 122
+    // Union tint strength relative to the panel dim (122 / 142, as tuned on the lock screen).
+    private const val TINT_TO_DIM = 122f / 142f
 
     private const val RENDERSCRIPT_BLUR = "android.renderscript.ScriptIntrinsicBlur"
     private const val STATIC_BLUR_HELPER = "com.transsion.systemui.blur.StaticBlurHelper"
@@ -89,7 +83,7 @@ object XosShadeTweaks {
             chain.proceedWithArgs { args ->
                 val radius = args[2] as? Float ?: return@proceedWithArgs
                 if (radius > 0f) {
-                    args[2] = radius * PANEL_BLUR_SCALE
+                    args[2] = radius * blurScale()
                     noteOnce("panel", "panel blur radius $radius -> ${args[2]}")
                 }
             }
@@ -101,7 +95,7 @@ object XosShadeTweaks {
             chain.proceedWithArgs { args ->
                 val radius = args.getOrNull(2) as? Float ?: return@proceedWithArgs
                 if (radius > 1f) {
-                    args[2] = radius * PANEL_BLUR_SCALE
+                    args[2] = radius * blurScale()
                     noteOnce("union", "union blur radius $radius -> ${args[2]}")
                 }
             }
@@ -113,7 +107,7 @@ object XosShadeTweaks {
             chain.proceedWithArgs { args ->
                 val radius = args.getOrNull(0) as? Float ?: return@proceedWithArgs
                 if (radius <= 0f) return@proceedWithArgs
-                args[0] = (radius * PANEL_BLUR_SCALE).coerceIn(1f, RENDERSCRIPT_MAX)
+                args[0] = (radius * blurScale()).coerceIn(1f, RENDERSCRIPT_MAX)
                 noteOnce("renderscript", "renderscript radius $radius -> ${args[0]}")
             }
         }
@@ -128,7 +122,7 @@ object XosShadeTweaks {
                 if (title != SHADE_WINDOW_TITLE) return@proceedWithArgs
                 val radius = args.getOrNull(1) as? Int ?: return@proceedWithArgs
                 if (radius <= 0) return@proceedWithArgs
-                args[1] = (radius * WINDOW_BLUR_SCALE).roundToInt()
+                args[1] = (radius * windowBlurScale()).roundToInt()
                 noteOnce("window", "window blur radius $radius -> ${args[1]}")
             }
         }
@@ -161,10 +155,10 @@ object XosShadeTweaks {
             if (PANEL_DIM_ENABLED && GlassConfig.isActive && shadeOpen && view != null && canvas != null &&
                 view.isShown && isDark(view.context)
             ) {
-                val alpha = (DIM_ALPHA * view.alpha).roundToInt()
+                val alpha = (dimAlpha() * view.alpha).roundToInt()
                 if (alpha > 0) {
                     canvas.drawColor(Color.argb(alpha, 0, 0, 0))
-                    noteOnce("dim", "black dim alpha $DIM_ALPHA (scaled by panel alpha) drawn over panel")
+                    noteOnce("dim", "black dim alpha ${dimAlpha()} (scaled by panel alpha) drawn over panel")
                 }
             }
             result
@@ -198,7 +192,7 @@ object XosShadeTweaks {
             }
             chain.proceedWithArgs { args ->
                 for (i in 0..2) args[i] = darkTint(args[i] as? Int ?: 0)
-                noteOnce("static-dark", "static dark tint scaled from stock alpha (max $DARK_TINT_ALPHA)")
+                noteOnce("static-dark", "static dark tint scaled from stock alpha (max ${tintAlpha()})")
             }
         }
 
@@ -208,7 +202,7 @@ object XosShadeTweaks {
                 return@hookAll chain.proceed()
             }
             chain.proceedWithArgs { args ->
-                for (i in 0..2) args[i] = if (onHome) darkTint(args[i] as? Int ?: 0) else Color.TRANSPARENT
+                for (i in 0..2) args[i] = if (onHome) darkTint(args[i] as? Int ?: 0, GlassConfig.xosShadeHomeTint) else Color.TRANSPARENT
                 noteOnce(
                     "static-light",
                     if (onHome) "home: static light tint -> black" else "lock screen: static light tint cleared"
@@ -234,7 +228,7 @@ object XosShadeTweaks {
             }
             chain.proceedWithArgs { args ->
                 if (onHome) {
-                    for (i in intArrayOf(1, 2, 4, 5)) args[i] = darkTint(args[i] as? Int ?: 0)
+                    for (i in intArrayOf(1, 2, 4, 5)) args[i] = darkTint(args[i] as? Int ?: 0, GlassConfig.xosShadeHomeTint)
                     for (i in intArrayOf(7, 8)) args[i] = Color.TRANSPARENT
                     noteOnce("dynamic-light-home", "home: dynamic light layers 1 and 2 -> black, layer 3 cleared")
                 } else {
@@ -256,12 +250,20 @@ object XosShadeTweaks {
         return hooks
     }
 
-    // Black with the stock colour's alpha, scaled so that full alpha becomes DARK_TINT_ALPHA. Alpha 0 stays 0, so a
+    // Black with the stock colour's alpha, scaled so that full alpha becomes tintAlpha(). Alpha 0 stays 0, so a
     // tint XOS clears leaves nothing behind.
-    private fun darkTint(color: Int): Int {
+    private fun darkTint(color: Int, scale: Float = 1f): Int {
         val alpha = Color.alpha(color)
-        return if (alpha == 0) Color.TRANSPARENT else Color.argb(alpha * DARK_TINT_ALPHA / 255, 0, 0, 0)
+        if (alpha == 0) return Color.TRANSPARENT
+        val value = (alpha * tintAlpha() / 255f * scale).roundToInt().coerceIn(0, 255)
+        return Color.argb(value, 0, 0, 0)
     }
+
+    // Values from the app settings (Background page). Read on every call, so a change applies after a settings reload.
+    private fun blurScale(): Float = GlassConfig.xosShadeBlur
+    private fun windowBlurScale(): Float = (GlassConfig.xosShadeBlur * 4f / 3f).coerceAtMost(1.5f)
+    private fun dimAlpha(): Int = (GlassConfig.xosShadeDim * 255f).roundToInt()
+    private fun tintAlpha(): Int = (GlassConfig.xosShadeDim * 255f * TINT_TO_DIM).roundToInt()
 
     private fun hexOf(value: Any?): String =
         (value as? Int)?.let { "0x" + Integer.toHexString(it) } ?: value.toString()
