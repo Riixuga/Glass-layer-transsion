@@ -46,9 +46,8 @@ object XosShadeTweaks {
     // alpha, so it fades out with the panel instead of staying behind after the shade is closed.
     private const val DIM_ALPHA = 142
 
-    // Off by default: the union tint already darkens both the lock screen and the home screen, and stacking the panel
-    // dim on top made the shade too dark. Set to true to use the panel dim instead of, or in addition to, the tint.
-    private const val PANEL_DIM_ENABLED = false
+    // The panel dim is the layer that darkens the shade. Turning it off brought the grey back.
+    private const val PANEL_DIM_ENABLED = true
 
     // Strength of the black union tint in dark theme, 255 = full. Each stock colour keeps its own alpha, scaled to this
     // value. A colour XOS clears (alpha 0) stays clear, so the tint goes away when the shade is closed.
@@ -187,8 +186,8 @@ object XosShadeTweaks {
             chain.proceed()
         }
 
-        // 9. Union (GPU) tint, all four colour paths. XOS picks the light path for brighter wallpapers, so the light
-        //    paths are changed too in dark system theme. Colours XOS clears (alpha 0) stay clear.
+        // 9. Union (GPU) tint. Dark paths get the black tint. Light paths are cleared to transparent, because they carry
+        //    the grey and they arrive about a second after the dark path, which made the shade darker in steps.
         val union = HookEnv.findClass(UNION_PROXY)
 
         // Static: enableBlendColorDark / enableBlendColorLight (c1, c2, c3, m1, m2, m3). Colours are args 0..2.
@@ -202,8 +201,8 @@ object XosShadeTweaks {
         hooks += union.hookAll("enableBlendColorLight") { chain ->
             if (!GlassConfig.isActive || !shadeOpen || !systemIsDark() || chain.args.size != 6) return@hookAll chain.proceed()
             chain.proceedWithArgs { args ->
-                for (i in 0..2) args[i] = darkTint(args[i] as? Int ?: 0)
-                noteOnce("static-light", "static light tint replaced with black (max $DARK_TINT_ALPHA)")
+                for (i in 0..2) args[i] = Color.TRANSPARENT
+                noteOnce("static-light", "static light tint cleared")
             }
         }
 
@@ -219,8 +218,8 @@ object XosShadeTweaks {
         hooks += union.hookAll("enableDynamicBlendColorLight") { chain ->
             if (!GlassConfig.isActive || !shadeOpen || !systemIsDark() || chain.args.size != 9) return@hookAll chain.proceed()
             chain.proceedWithArgs { args ->
-                noteOnce("dynamic-light", "dynamic light tint before: ${args.joinToString { hexOf(it) }}")
-                for (i in intArrayOf(1, 2, 4, 5, 7, 8)) args[i] = darkTint(args[i] as? Int ?: 0)
+                noteOnce("dynamic-light", "dynamic light tint cleared")
+                for (i in intArrayOf(1, 2, 4, 5, 7, 8)) args[i] = Color.TRANSPARENT
             }
         }
 
