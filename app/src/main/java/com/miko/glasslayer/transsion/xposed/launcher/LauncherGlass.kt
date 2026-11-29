@@ -7,6 +7,7 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.view.View
 import com.miko.glasslayer.transsion.data.source.PrefKeys
+import com.miko.glasslayer.transsion.xposed.glass.BackdropCapture
 import com.miko.glasslayer.transsion.xposed.glass.ComposeLiquidGlass
 import com.miko.glasslayer.transsion.xposed.hook.Guard
 import com.miko.glasslayer.transsion.xposed.hook.HookEnv
@@ -52,6 +53,7 @@ object LauncherGlass {
 
     private val logged = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
     private val overlayOwners = Collections.newSetFromMap(WeakHashMap<View, Boolean>())
+    private val overlayViews = Collections.newSetFromMap(WeakHashMap<View, Boolean>())
     private val stockBlurOff = Collections.newSetFromMap(WeakHashMap<View, Boolean>())
     private val cornerCache = WeakHashMap<View, Float>()
     private val tileRect = Rect()
@@ -73,9 +75,8 @@ object LauncherGlass {
         if (!view.javaClass.name.contains("SmoothRoundWidgetLayout")) return chain.proceed()
         val canvas = chain.args.firstOrNull() as? Canvas ?: return chain.proceed()
         if (!GlassConfig.glassAvailable) return chain.proceed()
-        if (!underHotseat(view)) {
-            // Logged once so a missing dock can be traced to the parent check instead of the glass capture.
-            note("dock: overlay parent is not a Hotseat (${view.parent?.javaClass?.name ?: "none"})")
+        if (!(view in overlayViews || underHotseat(view))) {
+            note("dock: overlay not tracked and parent is not a Hotseat (${view.parent?.javaClass?.name ?: "none"})")
             return chain.proceed()
         }
         val width = view.width
@@ -119,9 +120,15 @@ object LauncherGlass {
         return if (draw.intercept { chain ->
                 val result = chain.proceed()
                 val view = chain.thisObject as? View
-                if (view != null) Guard.run(TAG_OVERLAY, Unit) {
+                // onDraw may resolve to View.onDraw, so only hotseat views are inspected.
+                if (view != null && view.javaClass.name.contains("Hotseat")) Guard.run(TAG_OVERLAY, Unit) {
                     val overlay = view.field("mHotseatBgOverlay") as? View
-                    if (overlay != null) overlayOwners.add(view)
+                    if (overlay != null) {
+                        overlayOwners.add(view)
+                        // The overlay sits under the hotseat in z-order but is not its child, so it is
+                        // remembered here and matched by identity in overlayDraw.
+                        overlayViews.add(overlay)
+                    }
                     note(
                         "dock: supports=${view.field("mIsSuportBackground")} " +
                             "smoothRound=${view.field("mIsSmoothRoundBGSupport")} " +
@@ -234,9 +241,14 @@ object LauncherGlass {
     private fun installUnionBlur(): Int {
         val type = HookEnv.findClass(FOLDER_ICON_XOS) ?: return 0
         val union = type.findMethod("isUnionEnable") ?: return 0
-        return if (union.intercept {
-                note("folder: stock union effect disabled")
-                false
+        return if (union.intercept { chain ->
+                val view = chain.thisObject as? View
+                if (view != null && view in stockBlurOff) {
+                    note("folder: stock union effect disabled")
+                    false
+                } else {
+                    chain.proceed()
+                }
             } != null
         ) 1 else 0
     }
@@ -273,8 +285,8 @@ object LauncherGlass {
         }
     }
 
-    private fun drawGlass(view: View, canvas: Canvas, rect: RectF, radius: Float, key: String): Boolean =
-        Guard.run("$key.draw", false) {
+    private fun drawGlass(view: View, canvas: Canvas, rect: RectF, radius: Float, key: String): Boolean {
+        val drawn = Guard.run("$key.draw", false) {
             val surface = GlassConfig.surface(SURFACE)
             ComposeLiquidGlass.drawView(
                 view,
@@ -290,6 +302,14 @@ object LauncherGlass {
                 key = key.hashCode()
             )
         }
+        if (!drawn) {
+            note(
+                "$key: no glass yet (capture available=${BackdropCapture.isAvailable}, " +
+                    "attached=${view.isAttachedToWindow}, glassAvailable=${GlassConfig.glassAvailable})"
+            )
+        }
+        return drawn
+    }
 
     // SmoothRoundWidgetLayout keeps its radius in mCornerRadius; the folder tile has no such field, so the
     // density based default is used there.
