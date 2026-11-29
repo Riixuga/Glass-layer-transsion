@@ -1,5 +1,8 @@
 package com.miko.glasslayer.transsion.xposed.systemui
 
+import android.content.res.Configuration
+import android.content.res.Resources
+import android.graphics.Color
 import android.os.Handler
 import android.os.Looper
 import android.view.View
@@ -160,9 +163,30 @@ object ShadeGlass {
 
     private fun panelColor(color: Long): Long {
         val argb = ComposeToolkit.toArgb(color) ?: return color
+        val base = if (systemIsDark()) darkenIfLight(argb) else argb
         val alpha = (OPAQUE * panelAlpha()).roundToInt().coerceIn(0, OPAQUE)
-        return ComposeToolkit.colorOf(ColorUtils.setAlphaComponent(argb, alpha))
+        return ComposeToolkit.colorOf(ColorUtils.setAlphaComponent(base, alpha))
     }
+
+    // White and other light panel colours are multiplied by LIGHT_FACTOR in dark theme, so text on top stays readable.
+    // Dark colours are returned unchanged.
+    private const val LIGHT_THRESHOLD = 0.5
+    private const val LIGHT_FACTOR = 0.45f
+
+    private fun darkenIfLight(color: Int): Int {
+        val luminance = (0.299 * Color.red(color) + 0.587 * Color.green(color) + 0.114 * Color.blue(color)) / 255.0
+        if (luminance < LIGHT_THRESHOLD) return color
+        return Color.argb(
+            Color.alpha(color),
+            (Color.red(color) * LIGHT_FACTOR).roundToInt(),
+            (Color.green(color) * LIGHT_FACTOR).roundToInt(),
+            (Color.blue(color) * LIGHT_FACTOR).roundToInt()
+        )
+    }
+
+    private fun systemIsDark(): Boolean =
+        (Resources.getSystem().configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
 
     private fun notificationAlpha(key: Any, value: Float): Float {
         val semiTransparent = !WindowBlurState.enabled &&
