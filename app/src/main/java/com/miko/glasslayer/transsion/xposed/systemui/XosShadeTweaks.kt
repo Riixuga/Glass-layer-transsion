@@ -58,8 +58,16 @@ object XosShadeTweaks {
     private const val BLUR_UTILS = "com.android.systemui.statusbar.BlurUtils"
     private const val UNION_PROXY = "com.transsion.hubsdk.api.view.TranUnionRenderEffectProxy"
     private const val SHADE_WINDOW_TITLE = "NotificationShade"
+    private const val SCRIM_CONTROLLER = "com.android.systemui.statusbar.phone.ScrimController"
+    private val SHADE_SCRIM_STATES = setOf("SHADE_LOCKED", "UNLOCKED")
+    private const val SHADE_OPEN_ALPHA = 0.01f
 
     private val seen = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+
+    // True only while the notification shade is open, read from the behind scrim. The tint and the dim are applied
+    // only in this state, so they cannot come back on the lock screen after the shade has closed.
+    @Volatile
+    private var shadeOpen = false
 
     private fun noteOnce(key: String, message: String) {
         if (seen.add(key)) HookEnv.log("XosShadeTweaks: $message")
@@ -131,7 +139,7 @@ object XosShadeTweaks {
         //    its place.
         hooks += panel.hookAll("setBlurColor") { chain ->
             val view = chain.thisObject as? View
-            if (!GlassConfig.isActive || view == null || !isDark(view.context)) return@hookAll chain.proceed()
+            if (!GlassConfig.isActive || !shadeOpen || view == null || !isDark(view.context)) return@hookAll chain.proceed()
             noteOnce("tint", "panel tint replaced by black dim")
             chain.proceed(arrayOf<Any?>(Color.TRANSPARENT))
         }
@@ -142,7 +150,7 @@ object XosShadeTweaks {
             val view = chain.thisObject as? View
             val canvas = chain.args.getOrNull(0) as? Canvas
             val result = chain.proceed()
-            if (GlassConfig.isActive && view != null && canvas != null && view.isShown && isDark(view.context)) {
+            if (GlassConfig.isActive && shadeOpen && view != null && canvas != null && view.isShown && isDark(view.context)) {
                 val alpha = (DIM_ALPHA * view.alpha).roundToInt()
                 if (alpha > 0) {
                     canvas.drawColor(Color.argb(alpha, 0, 0, 0))
@@ -161,20 +169,32 @@ object XosShadeTweaks {
             chain.proceed()
         }
 
+        // 8b. Shade-open state. The behind scrim is visible in a shade state (SHADE_LOCKED on the lock screen, UNLOCKED on
+        //     the home screen) only while the notification shade is expanded. The same states are used by ShadeGlass.
+        hooks += HookEnv.findClass(SCRIM_CONTROLLER).hookAll("updateScrimColor") { chain ->
+            val scrim = chain.args.firstOrNull { it is View }
+            val alpha = chain.args.firstOrNull { it is Float } as? Float ?: 0f
+            if (scrim != null && scrim === chain.thisObject.field("mScrimBehind")) {
+                val state = chain.thisObject.field("mState")?.toString()
+                shadeOpen = state in SHADE_SCRIM_STATES && alpha > SHADE_OPEN_ALPHA
+            }
+            chain.proceed()
+        }
+
         // 9. Union (GPU) tint, all four colour paths. XOS picks the light path for brighter wallpapers, so the light
         //    paths are changed too in dark system theme. Colours XOS clears (alpha 0) stay clear.
         val union = HookEnv.findClass(UNION_PROXY)
 
         // Static: enableBlendColorDark / enableBlendColorLight (c1, c2, c3, m1, m2, m3). Colours are args 0..2.
         hooks += union.hookAll("enableBlendColorDark") { chain ->
-            if (!GlassConfig.isActive || !systemIsDark() || chain.args.size != 6) return@hookAll chain.proceed()
+            if (!GlassConfig.isActive || !shadeOpen || !systemIsDark() || chain.args.size != 6) return@hookAll chain.proceed()
             chain.proceedWithArgs { args ->
                 for (i in 0..2) args[i] = darkTint(args[i] as? Int ?: 0)
                 noteOnce("static-dark", "static dark tint scaled from stock alpha (max $DARK_TINT_ALPHA)")
             }
         }
         hooks += union.hookAll("enableBlendColorLight") { chain ->
-            if (!GlassConfig.isActive || !systemIsDark() || chain.args.size != 6) return@hookAll chain.proceed()
+            if (!GlassConfig.isActive || !shadeOpen || !systemIsDark() || chain.args.size != 6) return@hookAll chain.proceed()
             chain.proceedWithArgs { args ->
                 for (i in 0..2) args[i] = darkTint(args[i] as? Int ?: 0)
                 noteOnce("static-light", "static light tint replaced with black (max $DARK_TINT_ALPHA)")
@@ -184,14 +204,14 @@ object XosShadeTweaks {
         // Dynamic: enableDynamicBlendColorDark / Light (m1, s1, e1, m2, s2, e2, m3, s3, e3). Start/end colours are args
         // 1, 2, 4, 5. The blend modes stay as XOS set them.
         hooks += union.hookAll("enableDynamicBlendColorDark") { chain ->
-            if (!GlassConfig.isActive || !systemIsDark() || chain.args.size != 9) return@hookAll chain.proceed()
+            if (!GlassConfig.isActive || !shadeOpen || !systemIsDark() || chain.args.size != 9) return@hookAll chain.proceed()
             chain.proceedWithArgs { args ->
                 noteOnce("dynamic-dark", "dynamic dark tint before: ${args.joinToString { hexOf(it) }}")
                 for (i in intArrayOf(1, 2, 4, 5)) args[i] = darkTint(args[i] as? Int ?: 0)
             }
         }
         hooks += union.hookAll("enableDynamicBlendColorLight") { chain ->
-            if (!GlassConfig.isActive || !systemIsDark() || chain.args.size != 9) return@hookAll chain.proceed()
+            if (!GlassConfig.isActive || !shadeOpen || !systemIsDark() || chain.args.size != 9) return@hookAll chain.proceed()
             chain.proceedWithArgs { args ->
                 noteOnce("dynamic-light", "dynamic light tint before: ${args.joinToString { hexOf(it) }}")
                 for (i in intArrayOf(1, 2, 4, 5)) args[i] = darkTint(args[i] as? Int ?: 0)
