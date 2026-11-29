@@ -20,6 +20,7 @@ object SystemUiModule {
         "WindowDimTracker" to WindowDimTracker::install,
         "DozeTracker" to DozeTracker::install,
         "ShadeGlass" to ShadeGlass::install,
+        "XosShadeTweaks" to XosShadeTweaks::install,
         "QsTileGlass" to QsTileGlass::install,
         "QsFooterGlass" to QsFooterGlass::install,
         "BrightnessGlass" to BrightnessGlass::install,
