@@ -41,6 +41,10 @@ object XosShadeTweaks {
     // Black dim over the blurred panel in dark theme, 0 = none, 255 = solid black.
     private const val DIM_ALPHA = 150
 
+    // Black tint of the union (GPU) blur in dark theme, same scale. This replaces the wallpaper-derived grey.
+    private const val DARK_TINT_ALPHA = 130
+    private const val UNION_PROXY = "com.transsion.hubsdk.api.view.TranUnionRenderEffectProxy"
+
     private const val RENDERSCRIPT_BLUR = "android.renderscript.ScriptIntrinsicBlur"
     private const val STATIC_BLUR_HELPER = "com.transsion.systemui.blur.StaticBlurHelper"
     private const val DEPTH_CONTROLLER = "com.transsion.systemui.blur.TranDepthController"
@@ -149,8 +153,50 @@ object XosShadeTweaks {
             chain.proceed()
         }
 
+        // 9. Union (GPU) effect. The grey comes from DepthUtil.updateEffectBlurColor / enableDynamicBlendColor, which
+        //    call TranUnionRenderEffectProxy with ARGB colours. In dark theme those colours are replaced with black.
+        val union = HookEnv.findClass(UNION_PROXY)
+
+        // Static tint: enableBlendColorDark(c1, c2, c3, m1, m2, m3). Colours are args 0..2.
+        hooks += union.hookAll("enableBlendColorDark") { chain ->
+            if (!GlassConfig.isActive || chain.args.size != 6) return@hookAll chain.proceed()
+            chain.proceedWithArgs { args ->
+                val black = Color.argb(DARK_TINT_ALPHA, 0, 0, 0)
+                args[0] = black
+                args[1] = black
+                args[2] = black
+                noteOnce("static-dark", "static dark tint -> black alpha $DARK_TINT_ALPHA")
+            }
+        }
+
+        // Dynamic tint (wallpaper-derived, used by DepthUtil.enableDynamicBlendColor in dark theme):
+        // enableDynamicBlendColorDark(m1, s1, e1, m2, s2, e2, m3, s3, e3). Start/end colours are args 1, 2, 4, 5;
+        // the blend modes stay as XOS set them.
+        hooks += union.hookAll("enableDynamicBlendColorDark") { chain ->
+            if (!GlassConfig.isActive || chain.args.size != 9) return@hookAll chain.proceed()
+            chain.proceedWithArgs { args ->
+                noteOnce("dynamic-dark", "dynamic dark tint before: ${args.joinToString { hexOf(it) }}")
+                val black = Color.argb(DARK_TINT_ALPHA, 0, 0, 0)
+                for (i in intArrayOf(1, 2, 4, 5)) {
+                    if ((args[i] as? Int ?: 0) != 0) args[i] = black
+                }
+            }
+        }
+
+        // Mirror scale: this is the effect that pulls the home screen into the panel while it opens. It is switched off
+        // by calling disableMirrorScale on the same proxy.
+        hooks += union.hookAll("enableMirrorScale") { chain ->
+            if (!GlassConfig.isActive) return@hookAll chain.proceed()
+            noteOnce("mirror", "mirror scale suppressed (requested ${chain.args.getOrNull(0)})")
+            runCatching { chain.thisObject?.javaClass?.getMethod("disableMirrorScale")?.invoke(chain.thisObject) }
+            null
+        }
+
         return hooks
     }
+
+    private fun hexOf(value: Any?): String =
+        (value as? Int)?.let { "0x" + Integer.toHexString(it) } ?: value.toString()
 
     private fun isDark(context: Context): Boolean =
         (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
