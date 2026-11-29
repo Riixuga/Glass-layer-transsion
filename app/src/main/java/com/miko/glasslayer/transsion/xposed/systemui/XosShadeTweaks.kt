@@ -5,7 +5,11 @@ import android.content.res.Configuration
 import android.content.res.Resources
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
+import android.os.Handler
+import android.os.Looper
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import com.miko.glasslayer.transsion.xposed.hook.HookEnv
 import com.miko.glasslayer.transsion.xposed.hook.field
@@ -65,6 +69,11 @@ object XosShadeTweaks {
     private val SHADE_SCRIM_STATES = setOf("SHADE_LOCKED", "UNLOCKED")
 
     private val seen = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+
+    // Diagnostics: the view tree is logged once per scrim state (lock screen, home) so the hierarchy can be read.
+    private val dumpedStates = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var treeLines = 0
 
     // Last ScrimController state, written on every scrim update and read by the tint and dim hooks.
     @Volatile
@@ -188,6 +197,10 @@ object XosShadeTweaks {
                 scrim === chain.thisObject.field("mScrimBehind") ||
                     scrim === chain.thisObject.field("mNotificationsScrim")
                 )
+            if (shadeOpen && scrim is View && dumpedStates.add(scrimState)) {
+                val root = scrim.rootView
+                mainHandler.postDelayed({ dumpTree(root) }, 500L)
+            }
             if (!GlassConfig.isActive || !systemIsDark() || !isShadeScrim || scrimState !in SHADE_SCRIM_STATES) {
                 return@hookAll chain.proceed()
             }
@@ -280,6 +293,40 @@ object XosShadeTweaks {
             (Color.green(color) * LIGHT_FACTOR).roundToInt(),
             (Color.blue(color) * LIGHT_FACTOR).roundToInt()
         )
+    }
+
+    // Diagnostics only. Logs the window's view tree with positions, alpha and background colour, so the position of the
+    // white layer relative to the notification cards can be read from the LSPosed log (filter "XosShadeTweaks").
+    private const val TREE_MAX_DEPTH = 14
+    private const val TREE_MAX_LINES = 400
+
+    private fun dumpTree(root: View) {
+        treeLines = 0
+        HookEnv.log("XosShadeTweaks: tree root ${root.javaClass.name} ${root.width}x${root.height} state=$scrimState")
+        walkTree(root, 0, IntArray(2))
+    }
+
+    private fun walkTree(view: View, depth: Int, loc: IntArray) {
+        if (depth > TREE_MAX_DEPTH || treeLines >= TREE_MAX_LINES) return
+        treeLines++
+        view.getLocationOnScreen(loc)
+        val bg = when (val background = view.background) {
+            null -> "-"
+            is ColorDrawable -> hexOf(background.color)
+            else -> background.javaClass.simpleName
+        }
+        val idName = if (view.id != View.NO_ID) {
+            runCatching { view.resources.getResourceEntryName(view.id) }.getOrDefault("#${view.id}")
+        } else {
+            ""
+        }
+        HookEnv.log(
+            "XosShadeTweaks: tree ${"  ".repeat(depth)}${view.javaClass.simpleName} $idName " +
+                "[${loc[0]},${loc[1]} ${view.width}x${view.height}] alpha=${view.alpha} vis=${view.visibility} bg=$bg"
+        )
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) walkTree(view.getChildAt(i), depth + 1, loc)
+        }
     }
 
     // Black with the stock colour's alpha, scaled so that full alpha becomes tintAlpha(). Alpha 0 stays 0, so a
