@@ -37,6 +37,12 @@ object GlassConfig {
         private set
     var backgroundBlur = PrefKeys.DEFAULT_BACKGROUND_BLUR / 100f
         private set
+    var xosShadeDim = PrefKeys.DEFAULT_XOS_SHADE_DIM / 100f
+        private set
+    var xosShadeBlur = PrefKeys.DEFAULT_XOS_SHADE_BLUR / 100f
+        private set
+    var xosShadeHomeTint = PrefKeys.DEFAULT_XOS_SHADE_HOME_TINT / 100f
+        private set
     var tiles = PrefKeys.DEFAULT_MODULE
         private set
     var footer = PrefKeys.DEFAULT_MODULE
@@ -312,6 +318,9 @@ object GlassConfig {
         mediaTint = percent(PrefKeys.MEDIA_TINT, PrefKeys.DEFAULT_MEDIA_TINT)
         backgroundDim = percent(PrefKeys.BACKGROUND_DIM, PrefKeys.DEFAULT_BACKGROUND_DIM)
         backgroundBlur = percent(PrefKeys.BACKGROUND_BLUR, PrefKeys.DEFAULT_BACKGROUND_BLUR)
+        xosShadeDim = percent(PrefKeys.XOS_SHADE_DIM, PrefKeys.DEFAULT_XOS_SHADE_DIM)
+        xosShadeBlur = percent(PrefKeys.XOS_SHADE_BLUR, PrefKeys.DEFAULT_XOS_SHADE_BLUR)
+        xosShadeHomeTint = percent(PrefKeys.XOS_SHADE_HOME_TINT, PrefKeys.DEFAULT_XOS_SHADE_HOME_TINT)
         tiles = ModulePrefs.boolean(PrefKeys.TILES, PrefKeys.DEFAULT_MODULE)
         footer = ModulePrefs.boolean(PrefKeys.FOOTER, PrefKeys.DEFAULT_MODULE)
         brightness = ModulePrefs.boolean(PrefKeys.BRIGHTNESS, PrefKeys.DEFAULT_MODULE)
