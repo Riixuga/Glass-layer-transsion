@@ -93,6 +93,12 @@ Hook positions taken from the launcher-glass module that was hand-written for th
   view; without that the launcher's own cross-window blur sits behind the glass and reads as a grey panel.
 - The open folder panel (`Folder` / `Folder.mBackground`) keeps the underlay attachment from `.9`.
 
+## `1.3.0-transsion.11`
+
+- Folder icon: both the AOSP `FolderIcon` and the XOS `TrFolderIcon` are hooked now (the previous build only hooked the first class that existed, which was the base class, so an overridden `drawBackground` in `TrFolderIcon` never ran). Stock blur helper calls are each wrapped so a missing method cannot abort the others.
+- Dock: `underHotseat` now matches the ROM's own check (direct parent class name, walking its superclass chain for `Hotseat`) before falling back to the parent chain, and logs the overlay's parent when it is not a hotseat so a missing dock can be traced.
+- (still pending device log) system notifications (flashlight/timer/recorder), stacked hide-content rows and lockscreen media remain stock; notification centre / QS blur reduction and dimming remain via ShadeGlass defaults.
+
 ## Known conflicts / next work
 
 - Launcher status after `1.3.0-transsion.8` (hooks written from the dex, not yet seen on a device). The dex shows

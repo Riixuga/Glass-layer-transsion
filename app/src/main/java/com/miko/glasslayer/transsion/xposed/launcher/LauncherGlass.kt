@@ -72,7 +72,12 @@ object LauncherGlass {
         // View.draw is inherited, so this hook also runs for every other view in the process.
         if (!view.javaClass.name.contains("SmoothRoundWidgetLayout")) return chain.proceed()
         val canvas = chain.args.firstOrNull() as? Canvas ?: return chain.proceed()
-        if (!GlassConfig.glassAvailable || !underHotseat(view)) return chain.proceed()
+        if (!GlassConfig.glassAvailable) return chain.proceed()
+        if (!underHotseat(view)) {
+            // Logged once so a missing dock can be traced to the parent check instead of the glass capture.
+            note("dock: overlay parent is not a Hotseat (${view.parent?.javaClass?.name ?: "none"})")
+            return chain.proceed()
+        }
         val width = view.width
         val height = view.height
         if (width < 8 || height < 8) return chain.proceed()
@@ -87,11 +92,18 @@ object LauncherGlass {
     }
 
     private fun underHotseat(view: View): Boolean {
+        val direct = view.parent
+        if (direct is View) {
+            var clazz: Class<*>? = direct.javaClass
+            while (clazz != null) {
+                if (clazz.name.contains("Hotseat")) return true
+                clazz = clazz.superclass
+            }
+        }
         var parent = view.parent
         var depth = 0
         while (parent is View && depth < 4) {
-            val name = parent.javaClass.name
-            if (name.contains("Hotseat")) return true
+            if (parent.javaClass.name.contains("Hotseat")) return true
             parent = parent.parent
             depth++
         }
@@ -165,9 +177,13 @@ object LauncherGlass {
     // FolderIcon.drawBackground is where the folder tile paints its shape. Drawing the glass first and skipping
     // the stock shape is what makes the tile show the blur instead of the flat preview background.
     private fun installFolderIcon(): Int {
-        val type = HookEnv.findClass(FOLDER_ICON, FOLDER_ICON_XOS) ?: return 0
-        val draw = type.findMethod("drawBackground") { it.parameterTypes.size == 1 } ?: return 0
-        return if (draw.intercept { folderIconDraw(it) } != null) 1 else 0
+        var hooks = 0
+        listOf(FOLDER_ICON, FOLDER_ICON_XOS).forEach { name ->
+            val type = HookEnv.findClass(name) ?: return@forEach
+            val draw = type.findMethod("drawBackground") { it.parameterTypes.size == 1 } ?: return@forEach
+            if (draw.intercept { folderIconDraw(it) } != null) hooks++
+        }
+        return hooks
     }
 
     private fun folderIconDraw(chain: Chain): Any? {
@@ -208,9 +224,9 @@ object LauncherGlass {
         if (!stockBlurOff.add(view)) return
         Guard.run(TAG_BLUR, Unit) {
             val helper = HookEnv.findClass(BLUR_HELPER) ?: return@run
-            helper.callStatic("disableCrossWindowBlur", view)
-            helper.callStatic("disableUnionBlur", view)
-            helper.callStatic("clearUnionRenderEffect", view)
+            runCatching { helper.callStatic("disableCrossWindowBlur", view) }
+            runCatching { helper.callStatic("disableUnionBlur", view) }
+            runCatching { helper.callStatic("clearUnionRenderEffect", view) }
             note("dock: stock blur switched off")
         }
     }
