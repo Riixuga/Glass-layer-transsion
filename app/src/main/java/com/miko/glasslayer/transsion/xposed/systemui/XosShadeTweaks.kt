@@ -2,6 +2,7 @@ package com.miko.glasslayer.transsion.xposed.systemui
 
 import android.content.Context
 import android.content.res.Configuration
+import android.content.res.Resources
 import android.graphics.Canvas
 import android.graphics.Color
 import android.view.View
@@ -15,17 +16,20 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.roundToInt
 
 /**
- * XOS (Transsion) shade tweaks for the notification center and quick settings: less blur, and a black dim in
- * dark theme in place of the grey tint XOS paints over the blurred background.
+ * XOS (Transsion) shade tweaks for the notification center and quick settings: less blur, and a black tint in dark
+ * theme in place of the grey tint XOS paints over the blurred background.
  *
  * Verified in TranSystemUI.apk:
- *  - Panel blur radius: StaticBlurHelper.enableBlur(View, Drawable, radius, Z). performBlurForPanelView passes
- *    the constant 200f as radius. Also TranDepthController.updateEffectBlurRadius(View, proxy, radius), which gets
- *    lerp(0, 200, fraction) from updateBlurRadius.
- *  - Grey tint, panel: PanelBlurView.panelXfermode(Context) builds a blend shader from SysUIBlendColor MODE_PANEL
- *    (color1..3) that is applied to the blurred texture. It is removed here.
- *  - Grey tint, panel fallback: PanelBlurView.setBlurColor(argb) is painted in draw(). Here it is replaced by a
- *    black dim drawn after the stock draw.
+ *  - Panel blur radius: StaticBlurHelper.enableBlur(View, Drawable, radius, Z), and
+ *    TranDepthController.updateEffectBlurRadius(View, proxy, radius).
+ *  - Union (GPU) tint: DepthUtil.updateEffectBlurColor and enableDynamicBlendColor call
+ *    TranUnionRenderEffectProxy.enableBlendColorDark/Light (three ARGB colours) or enableDynamicBlendColorDark/Light
+ *    (start/end colours). The light path is taken for the brighter wallpapers. In dark system theme all four paths
+ *    are made black, and each colour keeps the alpha XOS gave it, scaled to DARK_TINT_ALPHA.
+ *  - Mirror scale: TranUnionRenderEffectProxy.enableMirrorScale, which pulls the background into the panel while it
+ *    opens. It is switched off by calling disableMirrorScale on the same proxy.
+ *  - Panel tint: PanelBlurView.panelXfermode (grey blend shader) is removed, setBlurColor is made transparent, and a
+ *    black dim is drawn after the stock draw, scaled by the panel's own alpha so it leaves with the panel.
  *  - Window blur: BlurUtils.applyBlur(ViewRootImpl, radius, Z) for the NotificationShade window.
  *
  * updateBlurRadius and enableEffectBlur are not touched: their float argument is the expansion fraction used for
@@ -38,12 +42,13 @@ object XosShadeTweaks {
     private const val WINDOW_BLUR_SCALE = 0.4f
     private const val RENDERSCRIPT_MAX = 25f
 
-    // Black dim over the blurred panel in dark theme, 0 = none, 255 = solid black.
-    private const val DIM_ALPHA = 150
+    // Black dim over the blurred panel in dark theme, 0 = none, 255 = solid black. It is multiplied by the panel's
+    // alpha, so it fades out with the panel instead of staying behind after the shade is closed.
+    private const val DIM_ALPHA = 142
 
-    // Black tint of the union (GPU) blur in dark theme, same scale. This replaces the wallpaper-derived grey.
-    private const val DARK_TINT_ALPHA = 130
-    private const val UNION_PROXY = "com.transsion.hubsdk.api.view.TranUnionRenderEffectProxy"
+    // Strength of the black union tint in dark theme, 255 = full. Each stock colour keeps its own alpha, scaled to this
+    // value. A colour XOS clears (alpha 0) stays clear, so the tint goes away when the shade is closed.
+    private const val DARK_TINT_ALPHA = 122
 
     private const val RENDERSCRIPT_BLUR = "android.renderscript.ScriptIntrinsicBlur"
     private const val STATIC_BLUR_HELPER = "com.transsion.systemui.blur.StaticBlurHelper"
@@ -51,6 +56,7 @@ object XosShadeTweaks {
     private const val DEPTH_UTIL = "com.transsion.systemui.blur.DepthUtil"
     private const val PANEL_BLUR_VIEW = "com.transsion.systemui.widget.PanelBlurView"
     private const val BLUR_UTILS = "com.android.systemui.statusbar.BlurUtils"
+    private const val UNION_PROXY = "com.transsion.hubsdk.api.view.TranUnionRenderEffectProxy"
     private const val SHADE_WINDOW_TITLE = "NotificationShade"
 
     private val seen = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
@@ -112,8 +118,7 @@ object XosShadeTweaks {
             }
         }
 
-        // 5. Panel blend shader (the grey tint applied to the blurred texture). Dark theme only; light theme keeps
-        //    the stock look.
+        // 5. Panel blend shader (the grey tint applied to the blurred texture). Dark theme only.
         val panel = HookEnv.findClass(PANEL_BLUR_VIEW)
         hooks += panel.hookAll("panelXfermode") { chain ->
             val context = chain.args.getOrNull(0) as? Context
@@ -122,8 +127,8 @@ object XosShadeTweaks {
             null
         }
 
-        // 6. Panel tint colour. In dark theme the grey colour is replaced by transparent, and the black dim in
-        //    draw() takes its place.
+        // 6. Panel tint colour. In dark theme the grey colour becomes transparent, and the black dim in draw() takes
+        //    its place.
         hooks += panel.hookAll("setBlurColor") { chain ->
             val view = chain.thisObject as? View
             if (!GlassConfig.isActive || view == null || !isDark(view.context)) return@hookAll chain.proceed()
@@ -131,20 +136,23 @@ object XosShadeTweaks {
             chain.proceed(arrayOf<Any?>(Color.TRANSPARENT))
         }
 
-        // 7. Black dim drawn over the panel after the stock draw, in dark theme only.
+        // 7. Black dim drawn over the panel after the stock draw, in dark theme only. The alpha is the dim multiplied
+        //    by the panel's own alpha, so the dim is gone as soon as the panel fades out.
         hooks += panel.hookAll("draw") { chain ->
             val view = chain.thisObject as? View
             val canvas = chain.args.getOrNull(0) as? Canvas
             val result = chain.proceed()
-            if (GlassConfig.isActive && view != null && canvas != null && isDark(view.context)) {
-                canvas.drawColor(Color.argb(DIM_ALPHA, 0, 0, 0))
-                noteOnce("dim", "black dim alpha $DIM_ALPHA drawn over panel")
+            if (GlassConfig.isActive && view != null && canvas != null && view.isShown && isDark(view.context)) {
+                val alpha = (DIM_ALPHA * view.alpha).roundToInt()
+                if (alpha > 0) {
+                    canvas.drawColor(Color.argb(alpha, 0, 0, 0))
+                    noteOnce("dim", "black dim alpha $DIM_ALPHA (scaled by panel alpha) drawn over panel")
+                }
             }
             result
         }
 
-        // 8. Diagnostics only: logs the colour and flag the union blend path is called with, so the next log shows
-        //    whether the GPU tint is what remains. The behaviour is not changed.
+        // 8. Diagnostics only: logs the colour and flag the union blend path is called with. Behaviour is not changed.
         hooks += HookEnv.findClass(DEPTH_UTIL).hookAll("updateEffectBlurColor") { chain ->
             noteOnce(
                 "union-color",
@@ -153,38 +161,45 @@ object XosShadeTweaks {
             chain.proceed()
         }
 
-        // 9. Union (GPU) effect. The grey comes from DepthUtil.updateEffectBlurColor / enableDynamicBlendColor, which
-        //    call TranUnionRenderEffectProxy with ARGB colours. In dark theme those colours are replaced with black.
+        // 9. Union (GPU) tint, all four colour paths. XOS picks the light path for brighter wallpapers, so the light
+        //    paths are changed too in dark system theme. Colours XOS clears (alpha 0) stay clear.
         val union = HookEnv.findClass(UNION_PROXY)
 
-        // Static tint: enableBlendColorDark(c1, c2, c3, m1, m2, m3). Colours are args 0..2.
+        // Static: enableBlendColorDark / enableBlendColorLight (c1, c2, c3, m1, m2, m3). Colours are args 0..2.
         hooks += union.hookAll("enableBlendColorDark") { chain ->
-            if (!GlassConfig.isActive || chain.args.size != 6) return@hookAll chain.proceed()
+            if (!GlassConfig.isActive || !systemIsDark() || chain.args.size != 6) return@hookAll chain.proceed()
             chain.proceedWithArgs { args ->
-                val black = Color.argb(DARK_TINT_ALPHA, 0, 0, 0)
-                args[0] = black
-                args[1] = black
-                args[2] = black
-                noteOnce("static-dark", "static dark tint -> black alpha $DARK_TINT_ALPHA")
+                for (i in 0..2) args[i] = darkTint(args[i] as? Int ?: 0)
+                noteOnce("static-dark", "static dark tint scaled from stock alpha (max $DARK_TINT_ALPHA)")
+            }
+        }
+        hooks += union.hookAll("enableBlendColorLight") { chain ->
+            if (!GlassConfig.isActive || !systemIsDark() || chain.args.size != 6) return@hookAll chain.proceed()
+            chain.proceedWithArgs { args ->
+                for (i in 0..2) args[i] = darkTint(args[i] as? Int ?: 0)
+                noteOnce("static-light", "static light tint replaced with black (max $DARK_TINT_ALPHA)")
             }
         }
 
-        // Dynamic tint (wallpaper-derived, used by DepthUtil.enableDynamicBlendColor in dark theme):
-        // enableDynamicBlendColorDark(m1, s1, e1, m2, s2, e2, m3, s3, e3). Start/end colours are args 1, 2, 4, 5;
-        // the blend modes stay as XOS set them.
+        // Dynamic: enableDynamicBlendColorDark / Light (m1, s1, e1, m2, s2, e2, m3, s3, e3). Start/end colours are args
+        // 1, 2, 4, 5. The blend modes stay as XOS set them.
         hooks += union.hookAll("enableDynamicBlendColorDark") { chain ->
-            if (!GlassConfig.isActive || chain.args.size != 9) return@hookAll chain.proceed()
+            if (!GlassConfig.isActive || !systemIsDark() || chain.args.size != 9) return@hookAll chain.proceed()
             chain.proceedWithArgs { args ->
                 noteOnce("dynamic-dark", "dynamic dark tint before: ${args.joinToString { hexOf(it) }}")
-                val black = Color.argb(DARK_TINT_ALPHA, 0, 0, 0)
-                for (i in intArrayOf(1, 2, 4, 5)) {
-                    if ((args[i] as? Int ?: 0) != 0) args[i] = black
-                }
+                for (i in intArrayOf(1, 2, 4, 5)) args[i] = darkTint(args[i] as? Int ?: 0)
+            }
+        }
+        hooks += union.hookAll("enableDynamicBlendColorLight") { chain ->
+            if (!GlassConfig.isActive || !systemIsDark() || chain.args.size != 9) return@hookAll chain.proceed()
+            chain.proceedWithArgs { args ->
+                noteOnce("dynamic-light", "dynamic light tint before: ${args.joinToString { hexOf(it) }}")
+                for (i in intArrayOf(1, 2, 4, 5)) args[i] = darkTint(args[i] as? Int ?: 0)
             }
         }
 
-        // Mirror scale: this is the effect that pulls the home screen into the panel while it opens. It is switched off
-        // by calling disableMirrorScale on the same proxy.
+        // 10. Mirror scale: the effect that pulls the home screen into the panel while it opens. It is switched off by
+        //     calling disableMirrorScale on the same proxy.
         hooks += union.hookAll("enableMirrorScale") { chain ->
             if (!GlassConfig.isActive) return@hookAll chain.proceed()
             noteOnce("mirror", "mirror scale suppressed (requested ${chain.args.getOrNull(0)})")
@@ -195,8 +210,19 @@ object XosShadeTweaks {
         return hooks
     }
 
+    // Black with the stock colour's alpha, scaled so that full alpha becomes DARK_TINT_ALPHA. Alpha 0 stays 0, so a
+    // tint XOS clears leaves nothing behind.
+    private fun darkTint(color: Int): Int {
+        val alpha = Color.alpha(color)
+        return if (alpha == 0) Color.TRANSPARENT else Color.argb(alpha * DARK_TINT_ALPHA / 255, 0, 0, 0)
+    }
+
     private fun hexOf(value: Any?): String =
         (value as? Int)?.let { "0x" + Integer.toHexString(it) } ?: value.toString()
+
+    private fun systemIsDark(): Boolean =
+        (Resources.getSystem().configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
 
     private fun isDark(context: Context): Boolean =
         (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
