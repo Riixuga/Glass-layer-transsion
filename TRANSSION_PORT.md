@@ -123,13 +123,11 @@ Hook positions taken from the launcher-glass module that was hand-written for th
 
 ## `1.3.0-transsion.13`
 
-- Opening motion for the notification centre and the quick settings, driven by the same expansion as the divider (no new setting: it follows **Panel divider**):
-  - Blur wipe: the shade's `PanelBlurView` is clipped at the wipe edge, so the blur grows down behind the divider and the background below it stays sharp. Once the shade is fully open the clip is gone and the blur is stock.
-  - Notification stack and quick tile grid slide down by 56 dp at the start of the open and are clipped at the wipe edge, so their content comes out from under the divider.
-  - Quick tile icons appear once the wipe edge reaches them (stepped 6 dp per tile index, so a row fills left to right) and drop 10 dp into place.
-  - The divider's top 55 % (at most 30 dp) fades from transparent to solid, so the band blends into the content above it.
-- `ShadeContentMotion` targets `NotificationStackScrollLayout` and `TileLayout` through their superclass chain (XOS uses `TrNotificationStackScrollLayout`) and skips anything under a keyguard-named ancestor.
-- Not run on a device. Things to check if it looks wrong: the stack or tile grid also driving its own `translationY` in the stock code (the module overrides it while the shade moves), and `getLocationInWindow` including translation when the clip is computed.
+- Shade opening motion is only the wipe, driven by the expansion and following the divider. The notification stack and the quick tiles do not slide or stagger.
+- Blur and dim are clipped at the divider edge with rounded bottom corners (the divider band's own radius), so the blur edge curves with the divider. Below the divider the home screen is neither blurred nor dimmed.
+- Rest position: the wipe stops at the bottom of the lowest visible notification row (+4 dp), and the divider stays there while the shade is open. It wipes in on open and back out on close. With no notification row on screen it falls back to the full height.
+- The divider glass samples the backdrop without blur (refraction and rim only), so the content behind it is not washed out. Its top 55 % (at most 30 dp) fades in.
+- Not run on a device. Check the rest position against the last notification row and the log lines filtered by `ShadeEdgeGlass`.
 
 ## Known conflicts / next work
 

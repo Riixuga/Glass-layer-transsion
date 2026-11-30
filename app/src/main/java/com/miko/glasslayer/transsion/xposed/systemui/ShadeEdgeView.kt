@@ -19,13 +19,15 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
+internal const val DIVIDER_BASE_DP = 36f
+
 /**
  * Full-window, touch-transparent layer added to the notification shade window by [ShadeEdgeGlass].
  *
  *  - [Layer.DIM]: black dim over the shade background, used when the shade's own blur view did not draw one.
  *  - [Layer.EDGE]: the divider. A band whose bottom edge is at `expansion * height`. The band grows from nothing to its full
  *    thickness while it wipes down, is drawn as live liquid glass (refraction, reflection and rim from the global style), and
- *    fades out as it leaves the screen.
+ *    rests at the bottom of the notification list while the shade is open, and wipes back out on close.
  */
 @SuppressLint("ViewConstructor")
 internal class ShadeEdgeView(context: Context, private val layer: Layer) : View(context) {
@@ -70,13 +72,13 @@ internal class ShadeEdgeView(context: Context, private val layer: Layer) : View(
     private fun drawEdge(canvas: Canvas) {
         if (!GlassConfig.shadeEdgeActive || !ShadeEdgeGlass.expansionSeen) return
         val progress = ShadeEdgeGlass.progress
-        if (progress <= 0f || progress >= 1f || width <= 0 || height <= 0) return
+        if (progress <= 0f || width <= 0 || height <= 0) return
 
-        val fade = 1f - smoothStep((progress - FADE_START) / (1f - FADE_START))
+        val fade = 1f
         if (fade <= 0f) return
 
         val thickness = BASE_DP * density * GlassConfig.shadeEdgeSize
-        val bottom = progress * height
+        val bottom = ShadeEdgeGlass.wipeEdge(height)
         // The band is clamped to the screen: it grows out of the top edge while the wipe starts.
         val top = max(0f, bottom - thickness)
         val bandHeight = bottom - top
@@ -101,7 +103,8 @@ internal class ShadeEdgeView(context: Context, private val layer: Layer) : View(
                 width.toFloat(),
                 bandHeight,
                 radii,
-                surface.blurRadiusPx * BLUR_SCALE,
+                // No backdrop blur: the lens only refracts and adds the rim, so the content behind stays readable.
+                0f,
                 GLASS_TINT,
                 surface.style,
                 alpha = fade,
@@ -140,18 +143,12 @@ internal class ShadeEdgeView(context: Context, private val layer: Layer) : View(
         paint.reset()
     }
 
-    private fun smoothStep(value: Float): Float {
-        val x = value.coerceIn(0f, 1f)
-        return x * x * (3f - 2f * x)
-    }
-
     private companion object {
         const val OPAQUE = 255
-        const val BASE_DP = 36f
+        const val BASE_DP = DIVIDER_BASE_DP
         const val MIN_BAND_DP = 3f
         const val RIM_DP = 1.5f
         const val RIM_ALPHA = 120
-        const val FADE_START = 0.82f
         const val FADE_SHARE = 0.55f
         const val FADE_DP = 30f
         const val EDGE_KEY = 7
