@@ -120,6 +120,7 @@ object XosShadeTweaks {
         hooks += union.hookAll("enableBlendColorDark") { chain ->
             if (!GlassConfig.isActive || !systemIsDark() || chain.args.size != 6) return@hookAll chain.proceed()
             chain.proceedWithArgs { args ->
+                noteOnce("static-dark-in", "static dark in: ${args.joinToString { hexOf(it) }}")
                 for (i in 0..2) args[i] = Color.TRANSPARENT
                 noteOnce("static-dark", "static dark union tint set to transparent")
             }
@@ -127,6 +128,7 @@ object XosShadeTweaks {
         hooks += union.hookAll("enableBlendColorLight") { chain ->
             if (!GlassConfig.isActive || !systemIsDark() || chain.args.size != 6) return@hookAll chain.proceed()
             chain.proceedWithArgs { args ->
+                noteOnce("static-light-in", "static light in: ${args.joinToString { hexOf(it) }}")
                 for (i in 0..2) args[i] = Color.TRANSPARENT
                 noteOnce("static-light", "static light union tint set to transparent")
             }
@@ -136,6 +138,7 @@ object XosShadeTweaks {
         hooks += union.hookAll("enableDynamicBlendColorDark") { chain ->
             if (!GlassConfig.isActive || !systemIsDark() || chain.args.size != 9) return@hookAll chain.proceed()
             chain.proceedWithArgs { args ->
+                noteOnce("dynamic-dark-in", "dynamic dark in: ${args.joinToString { hexOf(it) }}")
                 for (i in intArrayOf(1, 2, 4, 5, 7, 8)) args[i] = Color.TRANSPARENT
                 noteOnce("dynamic-dark", "dynamic dark union tint set to transparent")
             }
@@ -143,6 +146,7 @@ object XosShadeTweaks {
         hooks += union.hookAll("enableDynamicBlendColorLight") { chain ->
             if (!GlassConfig.isActive || !systemIsDark() || chain.args.size != 9) return@hookAll chain.proceed()
             chain.proceedWithArgs { args ->
+                noteOnce("dynamic-light-in", "dynamic light in: ${args.joinToString { hexOf(it) }}")
                 for (i in intArrayOf(1, 2, 4, 5, 7, 8)) args[i] = Color.TRANSPARENT
                 noteOnce("dynamic-light", "dynamic light union tint set to transparent")
             }
@@ -159,6 +163,10 @@ object XosShadeTweaks {
 
         return hooks
     }
+
+    // Diagnostics: colours and blend modes the union path receives, logged once per path.
+    private fun hexOf(value: Any?): String =
+        (value as? Int)?.let { "0x" + Integer.toHexString(it) } ?: value.toString()
 
     private fun systemIsDark(): Boolean =
         (Resources.getSystem().configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
