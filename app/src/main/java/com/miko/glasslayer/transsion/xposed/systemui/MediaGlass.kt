@@ -65,6 +65,9 @@ object MediaGlass {
 
     fun refresh() = refreshLegacyMedia()
 
+    // The player card's stock background is black. It is kept at this opacity so it does not stack with the glass.
+    private const val MEDIA_STOCK_OPACITY = 0.3f
+
     private fun applyLegacyMediaGlass(panel: Any) {
         val holder = panel.field("mMediaViewHolder") ?: return
         val player = (holder.field("player") ?: holder.call("getPlayer")) as? View
@@ -72,6 +75,7 @@ object MediaGlass {
         val album = (holder.field("albumView") ?: holder.call("getAlbumView")) as? View
         val hasArt = panel.extra(MEDIA_ART_FIELD) == true
         val current = player.background
+        current?.alpha = if (GlassConfig.mediaActive) (255f * MEDIA_STOCK_OPACITY).toInt() else 255
         ViewGlassUnderlay.attach(player, PrefKeys.MEDIA, { GlassConfig.mediaActive }, { FULL_ALPHA })
 
         if (!GlassConfig.mediaActive) {
