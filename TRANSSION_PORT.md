@@ -133,6 +133,36 @@ Hook positions taken from the launcher-glass module that was hand-written for th
 - Below the divider the background is dimmed progressively: the dim outside the wipe grows with the expansion, so the further down the divider is dragged the darker that area gets, and it disappears once the shade is fully open. Fully open, the dim covers the whole window (the wipe rest position does not leave the bottom brighter).
 - Not run on a device. Check the rest position against the last notification row, that the control centre and the notification centre both wipe (and not both show at once), that the cut corners and the blur end on the divider while opening and closing, and the log lines filtered by `ShadeEdgeGlass` (`shade layer wiped with the divider: <class>`, `blur layer wiped with the divider: <class>`, `close wipe holds N shade layer(s)`).
 
+## Shade wipe rework (after `1.3.0-transsion.13`)
+
+Device feedback on `.13`: notifications disappeared after a swipe down and up, grouped (stacked) rows vanished while
+opening, the close played a little and then froze the content, the quick tiles still vanished the moment the close
+started, the divider was a solid bar, and the blur was still the whole window. Each of those traced back to one cause.
+
+- The `View.setAlpha` / `View.setTranslationY` pinning is gone. Pinning content to `translationY = 0` and `alpha = 1` was
+  what fought the stock collapse: the stock moved a row away, the pin pulled it back ("the content reappears and just sits
+there"), and the alpha left at 1 stayed stuck after the close. The close now replaces the stock translation of the
+  **top-level shade containers only**, with the exact distance the divider travelled (`edge - edgeAtCloseStart`), so the
+  content scrolls up with the divider instead of popping away, and the containers are put back at 0 as soon as the shade
+  is shut, so nothing stale is left for the next open.
+- Alpha is only *floored* at the expansion while the shade closes, for content views that the stock is fading out. It is
+  never raised from 0, so collapsed group children and the off-screen panel stay hidden, and the stock's own value is
+  restored when the close ends (no stuck alpha, no content lost after a close).
+- Clip thresholds are tolerant (`0.002` / `0.995`). A shade that settles at `0.001` or `0.998` no longer stays clipped:
+  that is what kept rows hidden after a swipe down-then-up and cut stacked notifications at the bottom.
+- The divider band is transparent. `drawFallback` (white gradient + rim) and the glass tint are removed, so the circled
+  area shows the background itself; only a 1 dp hairline marks the cut, and the content is clipped at that line, i.e.
+  behind the layer.
+- Blur below the divider: the XOS blur is applied to the whole `NotificationShade` window by `BlurUtils.applyBlur`, and a
+  view clip cannot cut a compositor blur. [ShadeBackdrop] now captures the screen *behind* the shade (all system window
+  layers excluded, 0.75 scale, 30 fps) only while the shade is partly open, and the divider layer paints that capture
+  back below its edge: above the divider stays blurred, below it the background is sharp and gets the progressive dim.
+  Capture stops at rest, and if no frame arrives the stock look is kept.
+- Not run on a device. Log lines to check (filter `ShadeEdgeGlass`): `close follows the divider from N px`,
+  `shade layer wiped with the divider: <class>`, `blur layer wiped with the divider: <class>`. If the area below the
+  divider is still blurred, the capture produced no frame — check `BackdropCapture` / `ScreenCaptureBridge` lines for the
+  reason (capture unavailable in this process, or the shade window layer was not excluded).
+
 ## Known conflicts / next work
 
 - Launcher status after `1.3.0-transsion.8` (hooks written from the dex, not yet seen on a device). The dex shows
