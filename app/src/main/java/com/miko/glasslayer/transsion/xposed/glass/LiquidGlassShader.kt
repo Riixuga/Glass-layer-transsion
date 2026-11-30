@@ -8,7 +8,8 @@ object LiquidGlassShader {
     private const val REFRACTION_RATIO = 0.18f
     private const val MAX_EDGE_PX = 40f
     private const val DISPERSION = 0.06f
-    private const val SATURATION = 1.15f
+    // 1.0 = no saturation boost. The original value was 1.15, which made colours behind the notifications look stronger.
+    private const val SATURATION = 1.0f
     private const val RIM_WIDTH = 2.5f
 
     private const val SOURCE = """
