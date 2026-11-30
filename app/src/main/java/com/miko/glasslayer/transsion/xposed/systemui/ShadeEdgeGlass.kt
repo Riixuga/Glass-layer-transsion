@@ -2,6 +2,8 @@ package com.miko.glasslayer.transsion.xposed.systemui
 
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Path
+import android.graphics.RectF
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -14,6 +16,8 @@ import com.miko.glasslayer.transsion.xposed.hook.hookAll
 import com.miko.glasslayer.transsion.xposed.hook.hookAllAfter
 import com.miko.glasslayer.transsion.xposed.hook.intercept
 import java.util.WeakHashMap
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
@@ -38,6 +42,8 @@ import kotlin.math.roundToInt
 object ShadeEdgeGlass {
 
     internal const val PANEL_DIM_HOLD_MS = 250L
+    private const val ROW_NAME = "ExpandableNotificationRow"
+    private const val REST_GAP_DP = 4f
 
     private const val SHADE_WINDOW = "${SystemUiModule.PACKAGE}.shade.NotificationShadeWindowView"
     private const val SHADE_WINDOW_SUFFIX = "NotificationShadeWindowView"
@@ -51,6 +57,8 @@ object ShadeEdgeGlass {
     private val blurViews = WeakHashMap<View, Boolean>()
     private val panelIds = HashMap<Int, Boolean>()
     private val noted = HashSet<String>()
+    private val wipePath = Path()
+    private val wipeRadii = FloatArray(8)
 
     /** Expansion of the notification centre or control centre, 0 = closed, 1 = fully open. */
     @Volatile
@@ -64,6 +72,10 @@ object ShadeEdgeGlass {
 
     @Volatile
     internal var panelDimAt = 0L
+
+    /** Bottom of the lowest notification row in window pixels (plus a gap); 0 when no row is on screen. */
+    @Volatile
+    internal var rest = 0f
         private set
 
     internal val shadeOpen: Boolean
@@ -97,7 +109,7 @@ object ShadeEdgeGlass {
             } else {
                 canvas.save()
                 try {
-                    canvas.clipRect(0f, 0f, view.width.toFloat(), wipe)
+                    canvas.clipPath(wipeClip(view, wipe))
                     chain.proceed()
                 } finally {
                     canvas.restore()
@@ -117,7 +129,12 @@ object ShadeEdgeGlass {
     /** Bottom of the revealed region, in the view's own pixels. The whole view when the wipe is off. */
     internal fun wipeActive(): Boolean = GlassConfig.shadeEdgeActive && expansionSeen
 
-    internal fun wipeEdge(height: Int): Float = if (wipeActive()) progress * height else height.toFloat()
+    /** Bottom of the revealed region: progress times the rest position (the lowest notification row), or the full height. */
+    internal fun wipeEdge(height: Int): Float {
+        if (!wipeActive()) return height.toFloat()
+        val full = if (rest > 0f) min(rest, height.toFloat()) else height.toFloat()
+        return progress * full
+    }
 
     internal fun dimColor(amount: Float): Int =
         Color.argb((OPAQUE * amount).roundToInt().coerceIn(0, OPAQUE), 0, 0, 0)
@@ -131,14 +148,39 @@ object ShadeEdgeGlass {
     }
 
     private fun push() {
-        val moving = wipeActive() && progress < 1f
-        windows.entries.toList().forEach { (window, views) ->
-            views.forEach { it.invalidate() }
-            ShadeContentMotion.apply(window, progress, moving)
-        }
-        // PanelBlurView keeps its display list while only its alpha animates, and its blur now follows the wipe edge,
+        windows.keys.toList().forEach { rest = measureRest(it) }
+        windows.values.toList().forEach { views -> views.forEach { it.invalidate() } }
+        // PanelBlurView keeps its display list while only its alpha animates, and its blur follows the wipe edge,
         // so it is redrawn on every step.
         if (GlassConfig.shadeEdgeActive) blurViews.keys.toList().forEach { it.invalidate() }
+    }
+
+    private fun measureRest(window: ViewGroup): Float {
+        val density = window.resources.displayMetrics.density
+        val loc = IntArray(2)
+        var bottom = 0f
+        fun visit(view: View) {
+            if (view.isShown && view.height > 0 && view.javaClass.name.contains(ROW_NAME)) {
+                view.getLocationInWindow(loc)
+                bottom = max(bottom, (loc[1] + view.height).toFloat())
+                return
+            }
+            if (view is ViewGroup) for (index in 0 until view.childCount) visit(view.getChildAt(index))
+        }
+        visit(window)
+        return if (bottom <= 0f) 0f else bottom + REST_GAP_DP * density
+    }
+
+    // The blur and the dim are clipped to a shape that follows the divider: square at the top, bottom corners rounded with
+    // the divider band's own radius, so the edge of the blur curves where the divider does.
+    private fun wipeClip(view: View, edge: Float): Path {
+        val density = view.resources.displayMetrics.density
+        val round = min(edge, DIVIDER_BASE_DP * density * GlassConfig.shadeEdgeSize) / 2f
+        wipeRadii.fill(0f)
+        for (index in 4..7) wipeRadii[index] = round
+        wipePath.reset()
+        wipePath.addRoundRect(RectF(0f, 0f, view.width.toFloat(), edge), wipeRadii, Path.Direction.CW)
+        return wipePath
     }
 
     private fun attach(window: ViewGroup) {
@@ -180,7 +222,7 @@ object ShadeEdgeGlass {
         if (edge <= 0f) return
         panelDimAt = SystemClock.uptimeMillis()
         canvas.save()
-        canvas.clipRect(0f, 0f, view.width.toFloat(), edge)
+        canvas.clipPath(wipeClip(view, edge))
         canvas.drawColor(dimColor(amount))
         canvas.restore()
     }
