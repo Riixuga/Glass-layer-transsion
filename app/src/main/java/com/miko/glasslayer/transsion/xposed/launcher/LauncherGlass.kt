@@ -57,6 +57,9 @@ object LauncherGlass {
     private val stockBlurOff = Collections.newSetFromMap(WeakHashMap<View, Boolean>())
     private val cornerCache = WeakHashMap<View, Float>()
     private val tileRect = Rect()
+    private val fallbackFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val fallbackRim = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val fallbackRect = RectF()
 
     fun install(): Int = installOverlay() + installHotseat() + installDock() + installFolderIcon() +
         installUnionBlur() + installFolder()
@@ -74,18 +77,18 @@ object LauncherGlass {
         // View.draw is inherited, so this hook also runs for every other view in the process.
         if (!view.javaClass.name.contains("SmoothRoundWidgetLayout")) return chain.proceed()
         val canvas = chain.args.firstOrNull() as? Canvas ?: return chain.proceed()
-        if (!GlassConfig.glassAvailable) return chain.proceed()
-        if (!(view in overlayViews || underHotseat(view))) {
-            note("dock: overlay not tracked and parent is not a Hotseat (${view.parent?.javaClass?.name ?: "none"})")
-            return chain.proceed()
-        }
+        if (!GlassConfig.glassAvailable || !(view in overlayViews || underHotseat(view))) return chain.proceed()
         val width = view.width
         val height = view.height
         if (width < 8 || height < 8) return chain.proceed()
         val rect = RectF(0f, 0f, width.toFloat(), height.toFloat())
         val radius = cornerRadius(view, rect)
         val drawn = drawGlass(view, canvas, rect, radius, TAG_DOCK)
-        if (!drawn) return chain.proceed()
+        if (!drawn) {
+            drawFallback(view, canvas, rect, radius)
+            note("dock: live backdrop unavailable, dark fallback drawn")
+            return null
+        }
         disableStockBlur(view)
         note("dock: glass drawn on the hotseat overlay")
         // The stock fill is the only thing this view paints; skipping the frame leaves the glass visible.
@@ -93,18 +96,11 @@ object LauncherGlass {
     }
 
     private fun underHotseat(view: View): Boolean {
-        val direct = view.parent
-        if (direct is View) {
-            var clazz: Class<*>? = direct.javaClass
-            while (clazz != null) {
-                if (clazz.name.contains("Hotseat")) return true
-                clazz = clazz.superclass
-            }
-        }
         var parent = view.parent
         var depth = 0
         while (parent is View && depth < 4) {
-            if (parent.javaClass.name.contains("Hotseat")) return true
+            val name = parent.javaClass.name
+            if (name.contains("Hotseat")) return true
             parent = parent.parent
             depth++
         }
@@ -184,13 +180,9 @@ object LauncherGlass {
     // FolderIcon.drawBackground is where the folder tile paints its shape. Drawing the glass first and skipping
     // the stock shape is what makes the tile show the blur instead of the flat preview background.
     private fun installFolderIcon(): Int {
-        var hooks = 0
-        listOf(FOLDER_ICON, FOLDER_ICON_XOS).forEach { name ->
-            val type = HookEnv.findClass(name) ?: return@forEach
-            val draw = type.findMethod("drawBackground") { it.parameterTypes.size == 1 } ?: return@forEach
-            if (draw.intercept { folderIconDraw(it) } != null) hooks++
-        }
-        return hooks
+        val type = HookEnv.findClass(FOLDER_ICON, FOLDER_ICON_XOS) ?: return 0
+        val draw = type.findMethod("drawBackground") { it.parameterTypes.size == 1 } ?: return 0
+        return if (draw.intercept { folderIconDraw(it) } != null) 1 else 0
     }
 
     private fun folderIconDraw(chain: Chain): Any? {
@@ -200,7 +192,11 @@ object LauncherGlass {
         val rect = tileBounds(view) ?: return chain.proceed()
         val radius = cornerRadius(view, rect)
         val drawn = drawGlass(view, canvas, rect, radius, TAG_FOLDER)
-        if (!drawn) return chain.proceed()
+        if (!drawn) {
+            drawFallback(view, canvas, rect, radius)
+            note("folder: live backdrop unavailable, dark fallback drawn")
+            return null
+        }
         disableStockBlur(view)
         note("folder: glass drawn on the folder tile")
         return null
@@ -231,9 +227,9 @@ object LauncherGlass {
         if (!stockBlurOff.add(view)) return
         Guard.run(TAG_BLUR, Unit) {
             val helper = HookEnv.findClass(BLUR_HELPER) ?: return@run
-            runCatching { helper.callStatic("disableCrossWindowBlur", view) }
-            runCatching { helper.callStatic("disableUnionBlur", view) }
-            runCatching { helper.callStatic("clearUnionRenderEffect", view) }
+            helper.callStatic("disableCrossWindowBlur", view)
+            helper.callStatic("disableUnionBlur", view)
+            helper.callStatic("clearUnionRenderEffect", view)
             note("dock: stock blur switched off")
         }
     }
@@ -285,6 +281,21 @@ object LauncherGlass {
         }
     }
 
+    // Used while no live backdrop is available. The launcher process is not allowed to capture the screen (only
+    // SystemUI is), so the stock fill is replaced by a dark translucent card with a thin rim. It is not blurred,
+    // but it reads as glass instead of the stock light fill. Once a real backdrop arrives, drawGlass takes over.
+    private fun drawFallback(view: View, canvas: Canvas, rect: RectF, radius: Float) {
+        val density = view.resources.displayMetrics.density
+        fallbackFill.color = Color.argb(FALLBACK_FILL_ALPHA, 0, 0, 0)
+        canvas.drawRoundRect(rect, radius, radius, fallbackFill)
+        fallbackRim.color = Color.argb(FALLBACK_RIM_ALPHA, 255, 255, 255)
+        fallbackRim.strokeWidth = density
+        val inset = density / 2f
+        fallbackRect.set(rect.left + inset, rect.top + inset, rect.right - inset, rect.bottom - inset)
+        val rimRadius = (radius - inset).coerceAtLeast(0f)
+        canvas.drawRoundRect(fallbackRect, rimRadius, rimRadius, fallbackRim)
+    }
+
     private fun drawGlass(view: View, canvas: Canvas, rect: RectF, radius: Float, key: String): Boolean {
         val drawn = Guard.run("$key.draw", false) {
             val surface = GlassConfig.surface(SURFACE)
@@ -330,4 +341,6 @@ object LauncherGlass {
     private const val TAG_FOLDER = "LauncherGlass.folder"
     private const val TAG_OVERLAY = "LauncherGlass.hotseat"
     private const val TAG_BLUR = "LauncherGlass.blur"
+    private const val FALLBACK_FILL_ALPHA = 120
+    private const val FALLBACK_RIM_ALPHA = 50
 }
