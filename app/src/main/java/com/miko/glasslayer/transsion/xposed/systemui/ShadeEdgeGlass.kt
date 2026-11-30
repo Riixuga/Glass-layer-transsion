@@ -12,7 +12,9 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import com.miko.glasslayer.transsion.xposed.hook.Guard
 import com.miko.glasslayer.transsion.xposed.hook.HookEnv
+import com.miko.glasslayer.transsion.xposed.hook.hookAll
 import com.miko.glasslayer.transsion.xposed.hook.hookAllAfter
+import com.miko.glasslayer.transsion.xposed.hook.proceedWithArgs
 import com.miko.glasslayer.transsion.xposed.hook.intercept
 import java.util.WeakHashMap
 import kotlin.math.max
