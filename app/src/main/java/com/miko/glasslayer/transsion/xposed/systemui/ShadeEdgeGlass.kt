@@ -12,7 +12,6 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import com.miko.glasslayer.transsion.xposed.hook.Guard
 import com.miko.glasslayer.transsion.xposed.hook.HookEnv
-import com.miko.glasslayer.transsion.xposed.hook.hookAll
 import com.miko.glasslayer.transsion.xposed.hook.hookAllAfter
 import com.miko.glasslayer.transsion.xposed.hook.intercept
 import java.util.WeakHashMap
@@ -43,6 +42,8 @@ object ShadeEdgeGlass {
 
     internal const val PANEL_DIM_HOLD_MS = 250L
     private const val ROW_NAME = "ExpandableNotificationRow"
+    private const val STACK = "com.android.systemui.statusbar.notification.stack.NotificationStackScrollLayout"
+    private const val TILE_LAYOUT = "com.android.systemui.qs.TileLayout"
     private const val REST_GAP_DP = 4f
 
     private const val SHADE_WINDOW = "${SystemUiModule.PACKAGE}.shade.NotificationShadeWindowView"
@@ -119,7 +120,31 @@ object ShadeEdgeGlass {
             result
         }
 
+        // Stock open/close motion: while the wipe runs, the stock translation and alpha of the notification stack and
+        // the tile grid are held at rest, so only the divider wipe moves the content. The blur alpha is held at 1 so the
+        // blur grows with the wipe edge instead of fading in as a whole.
+        for (target in arrayOf(STACK, TILE_LAYOUT)) {
+            hooks += HookEnv.findClass(target).hookAll("setTranslationY") { chain ->
+                val view = chain.thisObject as? View
+                if (view == null || !wipeMotion(view)) chain.proceed() else chain.proceedWithArgs { it[0] = 0f }
+            }
+            hooks += HookEnv.findClass(target).hookAll("setAlpha") { chain ->
+                val view = chain.thisObject as? View
+                if (view == null || !wipeMotion(view)) chain.proceed() else chain.proceedWithArgs { it[0] = 1f }
+            }
+        }
+        hooks += HookEnv.findClass(PANEL_BLUR_VIEW).hookAll("setAlpha") { chain ->
+            val view = chain.thisObject as? View
+            if (view == null || !wipeActive() || !isShadePanel(view)) chain.proceed()
+            else chain.proceedWithArgs { it[0] = 1f }
+        }
+
         return hooks
+    }
+
+    private fun wipeMotion(view: View): Boolean {
+        if (!wipeActive() || progress >= 1f) return false
+        return view.rootView?.javaClass?.name?.endsWith(SHADE_WINDOW_SUFFIX) == true
     }
 
     fun refresh() {

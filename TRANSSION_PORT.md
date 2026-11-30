@@ -127,6 +127,8 @@ Hook positions taken from the launcher-glass module that was hand-written for th
 - Blur and dim are clipped at the divider edge with rounded bottom corners (the divider band's own radius), so the blur edge curves with the divider. Below the divider the home screen is neither blurred nor dimmed.
 - Rest position: the wipe stops at the bottom of the lowest visible notification row (+4 dp), and the divider stays there while the shade is open. It wipes in on open and back out on close. With no notification row on screen it falls back to the full height.
 - The divider glass samples the backdrop without blur (refraction and rim only), so the content behind it is not washed out. Its top 55 % (at most 30 dp) fades in.
+- Stock open/close motion of the notification stack and the tile grid is held at rest while the wipe runs (translation 0, alpha 1), and the blur alpha is held at 1, so the blur grows with the wipe edge.
+- The divider band only shows during the wipe; it is hidden once the shade is open.
 - Not run on a device. Check the rest position against the last notification row and the log lines filtered by `ShadeEdgeGlass`.
 
 ## Known conflicts / next work
