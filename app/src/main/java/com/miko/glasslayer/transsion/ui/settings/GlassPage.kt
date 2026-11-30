@@ -29,13 +29,7 @@ enum class GlassPage(
         GlassToggle.SHADE_BACKGROUND,
         null,
         false,
-        listOf(
-            GlassLevel.BACKGROUND_DIM,
-            GlassLevel.BACKGROUND_BLUR,
-            GlassLevel.XOS_SHADE_DIM,
-            GlassLevel.XOS_SHADE_BLUR,
-            GlassLevel.XOS_SHADE_HOME_TINT
-        )
+        listOf(GlassLevel.BACKGROUND_DIM, GlassLevel.BACKGROUND_BLUR)
     ),
     TILES(
         R.string.mod_tiles,
