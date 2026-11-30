@@ -261,7 +261,7 @@ object NotificationGlass {
                     bottom.toFloat(),
                     radii,
                     surface.blurRadiusPx,
-                    tint ?: Color.TRANSPARENT,
+                    darkenNotificationTint(tint),
                     surface.style,
                     openSmallEdges = true
                 )
@@ -455,4 +455,21 @@ object NotificationGlass {
             )
         }
     }
+
+    // Darkens the notification glass a little, so white text on a light card stays readable. The colour keeps its own
+    // alpha and only its RGB is scaled. Without a row colour, a black tint at NOTIFICATION_DIM_ALPHA is used.
+    private fun darkenNotificationTint(tint: Int?): Int {
+        if (tint == null || Color.alpha(tint) == 0) return Color.argb(NOTIFICATION_DIM_ALPHA, 0, 0, 0)
+        val keep = 1f - NOTIFICATION_DIM_STRENGTH
+        return Color.argb(
+            Color.alpha(tint),
+            (Color.red(tint) * keep).toInt(),
+            (Color.green(tint) * keep).toInt(),
+            (Color.blue(tint) * keep).toInt()
+        )
+    }
+
+    // Tuning: higher NOTIFICATION_DIM_STRENGTH (0..1) and NOTIFICATION_DIM_ALPHA (0..255) make the cards darker.
+    private const val NOTIFICATION_DIM_ALPHA = 64
+    private const val NOTIFICATION_DIM_STRENGTH = 0.25f
 }
