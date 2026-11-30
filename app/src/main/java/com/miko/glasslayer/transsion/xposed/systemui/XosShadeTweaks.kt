@@ -1,171 +1,170 @@
-package com.miko.glasslayer.transsion.xposed.glass
+package com.miko.glasslayer.transsion.xposed.systemui
 
+import android.content.Context
+import android.content.res.Configuration
+import android.content.res.Resources
 import android.graphics.Color
-import android.graphics.RuntimeShader
+import android.view.View
+import android.view.WindowManager
+import com.miko.glasslayer.transsion.xposed.hook.HookEnv
+import com.miko.glasslayer.transsion.xposed.hook.field
+import com.miko.glasslayer.transsion.xposed.hook.hookAll
+import com.miko.glasslayer.transsion.xposed.hook.proceedWithArgs
+import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.roundToInt
 
-object LiquidGlassShader {
+/**
+ * XOS (Transsion) shade tweaks, as in changed 5, plus the mirror-scale and tint fixes:
+ *  - Blur: radius multipliers on the panel blur, union blur, RenderScript blur and the NotificationShade window blur
+ *    (0.3 and 0.4 of the stock value, as in changed 5).
+ *  - Mirror scale off: the screen no longer shrinks when the blur appears while the shade opens.
+ *  - Grey tints off (dark theme): panel blend shader and panel tint colour removed, union tint colours made transparent.
+ *
+ * Dim is not used. updateBlurRadius and enableEffectBlur are not touched: their float argument is the expansion fraction
+ * used for the open animation, so scaling it would break the animation.
+ */
+object XosShadeTweaks {
 
-    private const val REFRACTION_RATIO = 0.18f
-    private const val MAX_EDGE_PX = 40f
-    private const val DISPERSION = 0.06f
-    // 1.0 = no saturation boost. The original value was 1.15, which made colours behind the notifications look stronger.
-    private const val SATURATION = 1.0f
-    private const val RIM_WIDTH = 2.5f
+    private const val PANEL_BLUR_SCALE = 0.3f
+    private const val WINDOW_BLUR_SCALE = 0.4f
+    private const val RENDERSCRIPT_MAX = 25f
 
-    private const val SOURCE = """
-        uniform shader image;
-        uniform float2 origin;
-        uniform float2 size;
-        uniform float4 radii;
-        uniform float refraction;
-        uniform float edge;
-        uniform float dispersion;
-        uniform float rim;
-        uniform float rimWidth;
-        uniform float overlay;
-        uniform float reflection;
-        uniform float shadow;
-        uniform float saturation;
-        uniform float4 dim;
-        uniform float join;
-        uniform float2 joinOrigin;
-        uniform float2 joinSize;
-        uniform float4 joinRadii;
-        uniform float2 lightDir;
+    private const val RENDERSCRIPT_BLUR = "android.renderscript.ScriptIntrinsicBlur"
+    private const val STATIC_BLUR_HELPER = "com.transsion.systemui.blur.StaticBlurHelper"
+    private const val DEPTH_CONTROLLER = "com.transsion.systemui.blur.TranDepthController"
+    private const val PANEL_BLUR_VIEW = "com.transsion.systemui.widget.PanelBlurView"
+    private const val BLUR_UTILS = "com.android.systemui.statusbar.BlurUtils"
+    private const val UNION_PROXY = "com.transsion.hubsdk.api.view.TranUnionRenderEffectProxy"
+    private const val SHADE_WINDOW_TITLE = "NotificationShade"
 
-        float corner(float2 a, float r) {
-            float2 q = r - a;
-            float k = max(min(edge * 0.5, r), 1.0);
-            float h = clamp(0.5 + 0.5 * (q.y - q.x) / k, 0.0, 1.0);
-            float inside = mix(q.x, q.y, h) + k * h * (1.0 - h);
-            return length(max(q, 0.0)) + min(inside, 0.0) - r;
-        }
+    private val seen = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
 
-        float roundedBox(float2 p, float2 boxSize, float4 corners) {
-            float2 far = boxSize - p;
-            float d = corner(p, corners.x);
-            d = max(d, corner(float2(far.x, p.y), corners.y));
-            d = max(d, corner(far, corners.z));
-            return max(d, corner(float2(p.x, far.y), corners.w));
-        }
+    private fun noteOnce(key: String, message: String) {
+        if (seen.add(key)) HookEnv.log("XosShadeTweaks: $message")
+    }
 
-        float shape(float2 coord) {
-            float d = roundedBox(coord - origin, size, radii);
-            if (join > 0.5) d = min(d, roundedBox(coord - joinOrigin, joinSize, joinRadii));
-            return d;
-        }
+    fun install(): Int {
+        var hooks = 0
 
-        half4 main(float2 coord) {
-            float2 e = float2(1.0, 0.0);
-            float d = shape(coord);
-            float2 normal = float2(
-                shape(coord + e.xy) - shape(coord - e.xy),
-                shape(coord + e.yx) - shape(coord - e.yx)
-            );
-            normal = normal / max(length(normal), 0.0001);
-
-            float band = clamp(1.0 + d / max(edge, 1.0), 0.0, 1.0);
-            float bend = band * band * band;
-            float2 offset = -normal * refraction * bend;
-            float rimBand = smoothstep(-rimWidth, 0.0, d);
-            float light = clamp(dot(normal, lightDir), 0.0, 1.0);
-            float shade = clamp(dot(normal, normalize(float2(0.5, 0.85))), 0.0, 1.0);
-
-            if (overlay > 0.5) {
-                half highlight = half(clamp(rim * rimBand * (0.18 + 0.5 * light) + reflection * bend * 0.12 * light, 0.0, 1.0));
-                half darken = half(clamp(shadow * bend * 0.06 * shade, 0.0, 1.0));
-                return half4(highlight, highlight, highlight, clamp(highlight + darken, 0.0, 1.0));
+        // 1. Panel blur radius (non-texture path, radius constant 200f).
+        hooks += HookEnv.findClass(STATIC_BLUR_HELPER).hookAll("enableBlur") { chain ->
+            if (!GlassConfig.isActive || chain.args.size != 4) return@hookAll chain.proceed()
+            chain.proceedWithArgs { args ->
+                val radius = args[2] as? Float ?: return@proceedWithArgs
+                if (radius > 0f) {
+                    args[2] = radius * PANEL_BLUR_SCALE
+                    noteOnce("panel", "panel blur radius $radius -> ${args[2]}")
+                }
             }
-
-            half4 color;
-            color.r = image.eval(coord + offset * (1.0 + dispersion)).r;
-            color.g = image.eval(coord + offset).g;
-            color.b = image.eval(coord + offset * (1.0 - dispersion)).b;
-            color.a = image.eval(coord + offset).a;
-            half luma = dot(color.rgb, half3(0.2126, 0.7152, 0.0722));
-            color.rgb = clamp(mix(half3(luma), color.rgb, half(saturation)), 0.0, 1.0);
-            color.rgb = mix(color.rgb, half3(dim.rgb), half(dim.a));
-
-            half lit = half(clamp(rim * rimBand * (0.18 + 0.5 * light) + reflection * bend * 0.12 * light, 0.0, 1.0));
-            half dark = half(clamp(shadow * bend * 0.06 * shade, 0.0, 1.0));
-            color.rgb += half3(lit);
-            color.rgb -= half3(dark * color.a);
-            color.a = clamp(max(color.a, lit + dark), 0.0, 1.0);
-            color.rgb = clamp(color.rgb, 0.0, color.a);
-            if (color.a < 0.02) return half4(0.0);
-            return color;
         }
-    """
 
-    fun create(): RuntimeShader = RuntimeShader(SOURCE)
+        // 2. Union (GPU) blur radius, the value updateBlurRadius computes from lerp(0, 200, fraction).
+        hooks += HookEnv.findClass(DEPTH_CONTROLLER).hookAll("updateEffectBlurRadius") { chain ->
+            if (!GlassConfig.isActive) return@hookAll chain.proceed()
+            chain.proceedWithArgs { args ->
+                val radius = args.getOrNull(2) as? Float ?: return@proceedWithArgs
+                if (radius > 1f) {
+                    args[2] = radius * PANEL_BLUR_SCALE
+                    noteOnce("union", "union blur radius $radius -> ${args[2]}")
+                }
+            }
+        }
 
-    fun join(shader: RuntimeShader, join: GlassJoin, offset: Float, scale: Float) {
-        val rect = join.rect
-        if (rect.isEmpty) return
-        val width = rect.width() * scale
-        val height = rect.height() * scale
-        val radii = join.radii
-        val topLeft = radii[0].coerceAtLeast(0f) * scale
-        val topRight = radii[2].coerceAtLeast(0f) * scale
-        val bottomRight = radii[4].coerceAtLeast(0f) * scale
-        val bottomLeft = radii[6].coerceAtLeast(0f) * scale
-        val fit = fitScale(width, height, topLeft, topRight, bottomRight, bottomLeft)
-        shader.setFloatUniform("join", 1f)
-        shader.setFloatUniform("joinOrigin", offset + rect.left * scale, offset + rect.top * scale)
-        shader.setFloatUniform("joinSize", width, height)
-        shader.setFloatUniform("joinRadii", topLeft * fit, topRight * fit, bottomRight * fit, bottomLeft * fit)
+        // 3. RenderScript blur (screenshot blur used for the wallpaper behind the panel).
+        hooks += HookEnv.findClass(RENDERSCRIPT_BLUR).hookAll("setRadius") { chain ->
+            if (!GlassConfig.isActive) return@hookAll chain.proceed()
+            chain.proceedWithArgs { args ->
+                val radius = args.getOrNull(0) as? Float ?: return@proceedWithArgs
+                if (radius <= 0f) return@proceedWithArgs
+                args[0] = (radius * PANEL_BLUR_SCALE).coerceIn(1f, RENDERSCRIPT_MAX)
+                noteOnce("renderscript", "renderscript radius $radius -> ${args[0]}")
+            }
+        }
+
+        // 4. Window blur of the NotificationShade window only. ShadeGlass also multiplies this by its backgroundBlur setting.
+        hooks += HookEnv.findClass(BLUR_UTILS).hookAll("applyBlur") { chain ->
+            if (!GlassConfig.isActive) return@hookAll chain.proceed()
+            chain.proceedWithArgs { args ->
+                val title = (args.getOrNull(0).field("mWindowAttributes") as? WindowManager.LayoutParams)
+                    ?.title?.toString()
+                if (title != SHADE_WINDOW_TITLE) return@proceedWithArgs
+                val radius = args.getOrNull(1) as? Int ?: return@proceedWithArgs
+                if (radius <= 0) return@proceedWithArgs
+                args[1] = (radius * WINDOW_BLUR_SCALE).roundToInt()
+                noteOnce("window", "window blur radius $radius -> ${args[1]}")
+            }
+        }
+
+        // 5. Panel blend shader (grey tint on the blurred texture). Removed in dark theme.
+        val panel = HookEnv.findClass(PANEL_BLUR_VIEW)
+        hooks += panel.hookAll("panelXfermode") { chain ->
+            val context = chain.args.getOrNull(0) as? Context
+            if (!GlassConfig.isActive || context == null || !isDark(context)) return@hookAll chain.proceed()
+            noteOnce("xfermode", "panel blend shader removed (dark theme)")
+            null
+        }
+
+        // 6. Panel tint colour. Set to transparent in dark theme.
+        hooks += panel.hookAll("setBlurColor") { chain ->
+            val view = chain.thisObject as? View
+            if (!GlassConfig.isActive || view == null || !isDark(view.context)) return@hookAll chain.proceed()
+            noteOnce("tint", "panel tint set to transparent")
+            chain.proceed(arrayOf<Any?>(Color.TRANSPARENT))
+        }
+
+        // 7. Union (GPU) tint colours. Set to transparent in dark theme, static and dynamic, light and dark paths.
+        val union = HookEnv.findClass(UNION_PROXY)
+
+        // Static: enableBlendColorDark / Light (c1, c2, c3, m1, m2, m3). Colours are args 0..2.
+        hooks += union.hookAll("enableBlendColorDark") { chain ->
+            if (!GlassConfig.isActive || !systemIsDark() || chain.args.size != 6) return@hookAll chain.proceed()
+            chain.proceedWithArgs { args ->
+                for (i in 0..2) args[i] = Color.TRANSPARENT
+                noteOnce("static-dark", "static dark union tint set to transparent")
+            }
+        }
+        hooks += union.hookAll("enableBlendColorLight") { chain ->
+            if (!GlassConfig.isActive || !systemIsDark() || chain.args.size != 6) return@hookAll chain.proceed()
+            chain.proceedWithArgs { args ->
+                for (i in 0..2) args[i] = Color.TRANSPARENT
+                noteOnce("static-light", "static light union tint set to transparent")
+            }
+        }
+
+        // Dynamic: enableDynamicBlendColorDark / Light (m1, s1, e1, m2, s2, e2, m3, s3, e3). Colours are args 1, 2, 4, 5, 7, 8.
+        hooks += union.hookAll("enableDynamicBlendColorDark") { chain ->
+            if (!GlassConfig.isActive || !systemIsDark() || chain.args.size != 9) return@hookAll chain.proceed()
+            chain.proceedWithArgs { args ->
+                for (i in intArrayOf(1, 2, 4, 5, 7, 8)) args[i] = Color.TRANSPARENT
+                noteOnce("dynamic-dark", "dynamic dark union tint set to transparent")
+            }
+        }
+        hooks += union.hookAll("enableDynamicBlendColorLight") { chain ->
+            if (!GlassConfig.isActive || !systemIsDark() || chain.args.size != 9) return@hookAll chain.proceed()
+            chain.proceedWithArgs { args ->
+                for (i in intArrayOf(1, 2, 4, 5, 7, 8)) args[i] = Color.TRANSPARENT
+                noteOnce("dynamic-light", "dynamic light union tint set to transparent")
+            }
+        }
+
+        // 8. Mirror scale: the effect that makes the screen shrink while the blur appears. Switched off by calling
+        //    disableMirrorScale on the same proxy.
+        hooks += union.hookAll("enableMirrorScale") { chain ->
+            if (!GlassConfig.isActive) return@hookAll chain.proceed()
+            noteOnce("mirror", "mirror scale suppressed (requested ${chain.args.getOrNull(0)})")
+            runCatching { chain.thisObject?.javaClass?.getMethod("disableMirrorScale")?.invoke(chain.thisObject) }
+            null
+        }
+
+        return hooks
     }
 
-    fun update(
-        shader: RuntimeShader,
-        originX: Float,
-        originY: Float,
-        width: Float,
-        height: Float,
-        radii: FloatArray,
-        tint: Int,
-        style: LiquidGlassStyle,
-        resolution: Float = 1f,
-        lightX: Float = GlassLight.defaultX,
-        lightY: Float = GlassLight.defaultY
-    ) {
-        shader.setFloatUniform("lightDir", lightX, lightY)
-        val base = (minOf(width, height) * REFRACTION_RATIO).coerceAtMost(MAX_EDGE_PX * resolution)
-        shader.setFloatUniform("origin", originX, originY)
-        shader.setFloatUniform("size", width, height)
-        val topLeft = radii[0].coerceAtLeast(0f)
-        val topRight = radii[1].coerceAtLeast(0f)
-        val bottomRight = radii[2].coerceAtLeast(0f)
-        val bottomLeft = radii[3].coerceAtLeast(0f)
-        val fit = fitScale(width, height, topLeft, topRight, bottomRight, bottomLeft)
-        shader.setFloatUniform("radii", topLeft * fit, topRight * fit, bottomRight * fit, bottomLeft * fit)
-        shader.setFloatUniform("refraction", base * style.refraction)
-        shader.setFloatUniform("edge", base.coerceAtLeast(1f))
-        shader.setFloatUniform("dispersion", DISPERSION)
-        shader.setFloatUniform("rim", style.rim)
-        shader.setFloatUniform("overlay", if (style.overlay) 1f else 0f)
-        shader.setFloatUniform("rimWidth", (RIM_WIDTH * resolution).coerceAtLeast(1f))
-        shader.setFloatUniform("reflection", style.reflection)
-        shader.setFloatUniform("shadow", style.shadow)
-        shader.setFloatUniform("saturation", SATURATION)
-        shader.setFloatUniform("join", 0f)
-        shader.setFloatUniform(
-            "dim",
-            Color.red(tint) / 255f,
-            Color.green(tint) / 255f,
-            Color.blue(tint) / 255f,
-            Color.alpha(tint) / 255f
-        )
-    }
+    private fun systemIsDark(): Boolean =
+        (Resources.getSystem().configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
 
-    private fun fitScale(width: Float, height: Float, topLeft: Float, topRight: Float, bottomRight: Float, bottomLeft: Float): Float {
-        var scale = 1f
-        scale = minOf(scale, sideScale(width, topLeft + topRight))
-        scale = minOf(scale, sideScale(height, topRight + bottomRight))
-        scale = minOf(scale, sideScale(width, bottomRight + bottomLeft))
-        scale = minOf(scale, sideScale(height, bottomLeft + topLeft))
-        return scale
-    }
-
-    private fun sideScale(side: Float, sum: Float): Float = if (sum > side && sum > 0f) side / sum else 1f
+    private fun isDark(context: Context): Boolean =
+        (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
 }
