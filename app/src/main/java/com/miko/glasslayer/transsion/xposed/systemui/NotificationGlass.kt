@@ -250,7 +250,7 @@ object NotificationGlass {
                 // It only replaces the colour layer; rows without one keep their stock tint through the alpha
                 // below, and tinting those here too was what turned them grey.
                 val tint = colorLayer?.let {
-                    rowTint(view)?.let { color -> withOpacity(color, tintLevel * drawableAlpha / 255f) }
+                    rowTint(view)?.let { color -> withOpacity(color, tintLevel * drawableAlpha / 255f * blackTintFactor(color)) }
                 }
                 ComposeLiquidGlass.drawView(
                     view,
@@ -472,4 +472,13 @@ object NotificationGlass {
     // Tuning: higher NOTIFICATION_DIM_STRENGTH (0..1) and NOTIFICATION_DIM_ALPHA (0..255) make the cards darker.
     private const val NOTIFICATION_DIM_ALPHA = 64
     private const val NOTIFICATION_DIM_STRENGTH = 0.25f
+
+    // Near-black stock tints (flashlight, screen recording) are kept at BLACK_TINT_OPACITY so they do not stack
+    // with the glass. Lighter tints are unchanged.
+    private const val BLACK_TINT_OPACITY = 0.3f
+
+    private fun blackTintFactor(color: Int): Float {
+        val luminance = (0.299 * Color.red(color) + 0.587 * Color.green(color) + 0.114 * Color.blue(color)) / 255.0
+        return if (luminance < 0.2) BLACK_TINT_OPACITY else 1f
+    }
 }
