@@ -76,6 +76,16 @@ object ScreenCaptureBridge {
     val isAvailable: Boolean
         get() = builderClass != null && listenerConstructor != null && captureDisplay != null
 
+    private val reported = java.util.Collections.newSetFromMap(
+        java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+    )
+
+    // Silent `return false` paths made it impossible to tell why no backdrop arrived. Each distinct reason is now
+    // logged once, so the LSPosed log shows whether the launcher process can capture at all.
+    private fun report(message: String) {
+        if (reported.add(message)) HookEnv.log("$TAG: $message")
+    }
+
     fun capture(
         displayId: Int,
         crop: Rect,
@@ -84,8 +94,15 @@ object ScreenCaptureBridge {
         wholeDisplay: Boolean,
         onResult: (Bitmap?) -> Unit
     ): Boolean {
-        val builderClass = builderClass ?: return false
-        val listenerConstructor = listenerConstructor ?: return false
+        report("capture requested (displayId=$displayId, wholeDisplay=$wholeDisplay)")
+        val builderClass = builderClass ?: run {
+            report("capture arguments class not found, screen capture unavailable in this process")
+            return false
+        }
+        val listenerConstructor = listenerConstructor ?: run {
+            report("capture listener class not found, screen capture unavailable in this process")
+            return false
+        }
 
         return try {
             val consumer = ObjIntConsumer<Any?> { buffer, _ ->
@@ -101,12 +118,17 @@ object ScreenCaptureBridge {
                 false -> Unit
             }
 
-            val captureDisplay = captureDisplay ?: return false
+            val captureDisplay = captureDisplay ?: run {
+                report("WindowManager.captureDisplay not found (wm=${windowManager?.javaClass?.name})")
+                return false
+            }
             val builder = builderClass.getDeclaredConstructor().apply { isAccessible = true }.newInstance()
             builder.configure(crop, scale, layers)
             captureDisplay.invoke(windowManager, displayId, builder.call("build"), listener)
             true
         } catch (throwable: Throwable) {
+            val cause = (throwable as? InvocationTargetException)?.targetException ?: throwable
+            report("capture failed: ${cause.javaClass.name}: ${cause.message}")
             HookEnv.log(TAG, throwable)
             false
         }
