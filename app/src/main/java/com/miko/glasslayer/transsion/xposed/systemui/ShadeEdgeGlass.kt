@@ -3,6 +3,7 @@ package com.miko.glasslayer.transsion.xposed.systemui
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Path
+import android.graphics.Rect
 import android.graphics.RectF
 import android.os.Handler
 import android.os.Looper
@@ -14,9 +15,10 @@ import com.miko.glasslayer.transsion.xposed.hook.Guard
 import com.miko.glasslayer.transsion.xposed.hook.HookEnv
 import com.miko.glasslayer.transsion.xposed.hook.hookAll
 import com.miko.glasslayer.transsion.xposed.hook.hookAllAfter
-import com.miko.glasslayer.transsion.xposed.hook.proceedWithArgs
 import com.miko.glasslayer.transsion.xposed.hook.intercept
+import com.miko.glasslayer.transsion.xposed.hook.proceedWithArgs
 import java.util.WeakHashMap
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -44,9 +46,16 @@ object ShadeEdgeGlass {
 
     internal const val PANEL_DIM_HOLD_MS = 250L
     private const val ROW_NAME = "ExpandableNotificationRow"
-    private const val STACK = "com.android.systemui.statusbar.notification.stack.NotificationStackScrollLayout"
-    private const val TILE_LAYOUT = "com.android.systemui.qs.TileLayout"
+    private const val STACK_NAME = "NotificationStackScrollLayout"
+    private const val PANEL_NAME = "NotificationPanelView"
+    private const val TILE_NAME = "TileLayout"
+    private const val QS_PANEL_NAME = "QSPanel"
+    private const val QS_CONTAINER_NAME = "QSContainer"
+    private const val QS_TILE_NAME = "QSTile"
+    private const val BLUR_NAME = "PanelBlurView"
     private const val REST_GAP_DP = 4f
+    /** A translation this close to a full view height is the stock way of parking a panel off screen; it is left alone. */
+    private const val HIDE_SHARE = 0.95f
 
     private const val SHADE_WINDOW = "${SystemUiModule.PACKAGE}.shade.NotificationShadeWindowView"
     private const val SHADE_WINDOW_SUFFIX = "NotificationShadeWindowView"
@@ -62,6 +71,7 @@ object ShadeEdgeGlass {
     private val noted = HashSet<String>()
     private val wipePath = Path()
     private val wipeRadii = FloatArray(8)
+    private val clipped = WeakHashMap<View, Boolean>()
 
     /** Expansion of the notification centre or control centre, 0 = closed, 1 = fully open. */
     @Volatile
@@ -122,31 +132,31 @@ object ShadeEdgeGlass {
             result
         }
 
-        // Stock open/close motion: while the wipe runs, the stock translation and alpha of the notification stack and
-        // the tile grid are held at rest, so only the divider wipe moves the content. The blur alpha is held at 1 so the
-        // blur grows with the wipe edge instead of fading in as a whole.
-        for (target in arrayOf(STACK, TILE_LAYOUT)) {
-            hooks += HookEnv.findClass(target).hookAll("setTranslationY") { chain ->
-                val view = chain.thisObject as? View
-                if (view == null || !wipeMotion(view)) chain.proceed() else chain.proceedWithArgs { it[0] = 0f }
-            }
-            hooks += HookEnv.findClass(target).hookAll("setAlpha") { chain ->
-                val view = chain.thisObject as? View
-                if (view == null || !wipeMotion(view)) chain.proceed() else chain.proceedWithArgs { it[0] = 1f }
+        // Stock open/close motion of the shade content is held at rest while the wipe runs, so opening and closing are the
+        // wipe alone: nothing slides, fades in or pops back below the divider. The setters are declared on android.view.View
+        // and inherited by the shade classes, so they have to be hooked there and filtered by class; hooking the shade
+        // subclasses directly attaches nothing. A panel the stock code parks off screen keeps its alpha 0 (see below), so
+        // holding the translation cannot resurrect it.
+        val viewClass = HookEnv.findClass("android.view.View")
+        hooks += viewClass.hookAll("setTranslationY") { chain ->
+            val view = chain.thisObject as? View
+            val value = chain.args.getOrNull(0) as? Float
+            if (view == null || value == null || abs(value) >= view.height * HIDE_SHARE || !holdMotion(view)) {
+                chain.proceed()
+            } else {
+                chain.proceedWithArgs { args -> args[0] = 0f }
             }
         }
-        hooks += HookEnv.findClass(PANEL_BLUR_VIEW).hookAll("setAlpha") { chain ->
+        hooks += viewClass.hookAll("setAlpha") { chain ->
             val view = chain.thisObject as? View
-            if (view == null || !wipeActive() || !isShadePanel(view)) chain.proceed()
-            else chain.proceedWithArgs { it[0] = 1f }
+            val value = chain.args.getOrNull(0) as? Float
+            // Only a fade is held: alpha 0 is the stock way of hiding the other panel (notification centre vs control
+            // centre) and must stay hidden.
+            if (view == null || value == null || value <= 0f || !holdMotion(view)) chain.proceed()
+            else chain.proceedWithArgs { args -> args[0] = 1f }
         }
 
         return hooks
-    }
-
-    private fun wipeMotion(view: View): Boolean {
-        if (!wipeActive() || progress >= 1f) return false
-        return view.rootView?.javaClass?.name?.endsWith(SHADE_WINDOW_SUFFIX) == true
     }
 
     fun refresh() {
@@ -175,11 +185,65 @@ object ShadeEdgeGlass {
     }
 
     private fun push() {
-        windows.keys.toList().forEach { rest = measureRest(it) }
+        windows.keys.toList().forEach { window ->
+            rest = measureRest(window)
+            // Clipped only while the shade moves: at 0 the window hosts the keyguard, which must not be cut.
+            syncContent(window, wipeActive() && progress > 0f && progress < 1f, wipeEdge(window.height))
+        }
         windows.values.toList().forEach { views -> views.forEach { it.invalidate() } }
         // PanelBlurView keeps its display list while only its alpha animates, and its blur follows the wipe edge,
         // so it is redrawn on every step.
         if (GlassConfig.shadeEdgeActive) blurViews.keys.toList().forEach { it.invalidate() }
+    }
+
+    // Every layer of the shade window is clipped at the divider edge while the wipe runs (notifications, the quick tile
+    // panels and their category labels, the scrims), so the content is cut by the same line the blur ends at and the close
+    // cannot reveal an un-wiped row below it. The overlay layers draw their own shape and are skipped, and the blur view is
+    // clipped with rounded corners in its draw hook.
+    private fun syncContent(window: ViewGroup, clip: Boolean, edge: Float) {
+        for (index in 0 until window.childCount) {
+            val child = window.getChildAt(index)
+            if (child is ShadeEdgeView) continue
+            val name = child.javaClass.name
+            if (name.contains(BLUR_NAME) || name.contains("StatusBar") || name.contains("NavigationBar")) continue
+            if (!clip) {
+                if (clipped.remove(child) != null) child.clipBounds = null
+                continue
+            }
+            val loc = IntArray(2)
+            child.getLocationInWindow(loc)
+            val bottom = (edge - loc[1]).roundToInt().coerceIn(0, child.height)
+            if (bottom >= child.height) {
+                if (clipped.remove(child) != null) child.clipBounds = null
+            } else {
+                child.clipBounds = Rect(0, 0, child.width, bottom)
+                clipped[child] = true
+                noteOnce("clip-$name", "shade layer wiped with the divider: $name")
+            }
+        }
+    }
+
+    // True while the shade moves and the wipe is on, for the views whose stock motion must not play (the notification list,
+    // the quick tiles, their containers, the rows inside the list and the blur view of this window).
+    private fun holdMotion(view: View): Boolean {
+        if (progress <= 0f || progress >= 1f || !wipeActive()) return false
+        if (view.javaClass.name.contains(BLUR_NAME)) return isShadePanel(view)
+        return isContent(view.javaClass)
+    }
+
+    // Matched through the superclass chain because XOS subclasses the stock classes (TrNotificationStackScrollLayout and
+    // friends).
+    private fun isContent(type: Class<*>): Boolean {
+        var current: Class<*>? = type
+        while (current != null) {
+            val name = current.name
+            if (name.contains(ROW_NAME) || name.contains(STACK_NAME) || name.contains(PANEL_NAME) ||
+                name.contains(TILE_NAME) || name.contains(QS_PANEL_NAME) || name.contains(QS_CONTAINER_NAME) ||
+                name.contains(QS_TILE_NAME)
+            ) return true
+            current = current.superclass
+        }
+        return false
     }
 
     private fun measureRest(window: ViewGroup): Float {
@@ -200,7 +264,7 @@ object ShadeEdgeGlass {
 
     // The blur and the dim are clipped to a shape that follows the divider: square at the top, bottom corners rounded with
     // the divider band's own radius, so the edge of the blur curves where the divider does.
-    private fun wipeClip(view: View, edge: Float): Path {
+    internal fun wipeClip(view: View, edge: Float): Path {
         val density = view.resources.displayMetrics.density
         val round = min(edge, DIVIDER_BASE_DP * density * GlassConfig.shadeEdgeSize) / 2f
         wipeRadii.fill(0f)

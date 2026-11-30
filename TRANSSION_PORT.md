@@ -123,13 +123,12 @@ Hook positions taken from the launcher-glass module that was hand-written for th
 
 ## `1.3.0-transsion.13`
 
-- Shade opening motion is only the wipe, driven by the expansion and following the divider. The notification stack and the quick tiles do not slide or stagger.
+- Shade opening and closing motion is only the wipe, driven by the expansion and following the divider. Notifications, quick tiles and their category labels do not slide, stagger or fade: every direct child of the shade window (except the overlays, the blur and the status/navigation bars) is clipped with `clipBounds` at the wipe edge, so the content is cut by the same line the blur and dim end at while opening and while closing.
+- The stock motion of the content is held at rest while the wipe runs: `View.setTranslationY` / `View.setAlpha` are hooked on `android.view.View` (the shade classes inherit them, so hooking the subclasses attached nothing) and, for the notification stack, the notification rows, `NotificationPanelView`, `TileLayout`, `QSPanel`/`QSContainer`/`QSTile` and the shade `PanelBlurView`, a slide is pinned to translation 0 and a fade to alpha 1. Alpha 0 and a translation of a full height (the stock way of parking the other panel off screen) are left alone. The blur alpha is held at 1, so the blur is wiped away with the divider instead of fading out on close.
 - Blur and dim are clipped at the divider edge with rounded bottom corners (the divider band's own radius), so the blur edge curves with the divider. Below the divider the home screen is neither blurred nor dimmed.
-- Rest position: the wipe stops at the bottom of the lowest visible notification row (+4 dp), and the divider stays there while the shade is open. It wipes in on open and back out on close. With no notification row on screen it falls back to the full height.
+- Rest position: the wipe stops at the bottom of the lowest visible notification row (+4 dp). It wipes in on open and back out on close, and the divider band is hidden once the shade is fully open, so it only shows while the wipe runs. With no notification row on screen it falls back to the full height.
 - The divider glass samples the backdrop without blur (refraction and rim only), so the content behind it is not washed out. Its top 55 % (at most 30 dp) fades in.
-- Stock open/close motion of the notification stack and the tile grid is held at rest while the wipe runs (translation 0, alpha 1), and the blur alpha is held at 1, so the blur grows with the wipe edge.
-- The divider band only shows during the wipe; it is hidden once the shade is open.
-- Not run on a device. Check the rest position against the last notification row and the log lines filtered by `ShadeEdgeGlass`.
+- Not run on a device. Check the rest position against the last notification row, that the control centre and the notification centre both wipe (and not both show at once), and the log lines filtered by `ShadeEdgeGlass`.
 
 ## Known conflicts / next work
 

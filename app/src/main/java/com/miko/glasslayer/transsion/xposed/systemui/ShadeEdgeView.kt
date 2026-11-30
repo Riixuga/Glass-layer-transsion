@@ -64,7 +64,7 @@ internal class ShadeEdgeView(context: Context, private val layer: Layer) : View(
         val edge = ShadeEdgeGlass.wipeEdge(height)
         if (edge <= 0f) return
         canvas.save()
-        canvas.clipRect(0f, 0f, width.toFloat(), edge)
+        canvas.clipPath(ShadeEdgeGlass.wipeClip(this, edge))
         canvas.drawColor(ShadeEdgeGlass.dimColor(amount))
         canvas.restore()
     }
