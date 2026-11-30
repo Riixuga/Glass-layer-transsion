@@ -58,9 +58,6 @@ object GlassPrefMapper {
         GlassLevel.MEDIA_TINT -> PrefKeys.MEDIA_TINT
         GlassLevel.BACKGROUND_DIM -> PrefKeys.BACKGROUND_DIM
         GlassLevel.BACKGROUND_BLUR -> PrefKeys.BACKGROUND_BLUR
-        GlassLevel.XOS_SHADE_DIM -> PrefKeys.XOS_SHADE_DIM
-        GlassLevel.XOS_SHADE_BLUR -> PrefKeys.XOS_SHADE_BLUR
-        GlassLevel.XOS_SHADE_HOME_TINT -> PrefKeys.XOS_SHADE_HOME_TINT
         GlassLevel.NOTIFICATION_TINT -> PrefKeys.NOTIFICATION_TINT
         GlassLevel.NOTIFICATION_FOOTER_TINT -> PrefKeys.NOTIFICATION_FOOTER_TINT
         GlassLevel.HEADS_UP_TINT -> PrefKeys.HEADS_UP_TINT
@@ -115,9 +112,6 @@ object GlassPrefMapper {
         GlassLevel.MEDIA_TINT -> PrefKeys.DEFAULT_MEDIA_TINT
         GlassLevel.BACKGROUND_DIM -> PrefKeys.DEFAULT_BACKGROUND_DIM
         GlassLevel.BACKGROUND_BLUR -> PrefKeys.DEFAULT_BACKGROUND_BLUR
-        GlassLevel.XOS_SHADE_DIM -> PrefKeys.DEFAULT_XOS_SHADE_DIM
-        GlassLevel.XOS_SHADE_BLUR -> PrefKeys.DEFAULT_XOS_SHADE_BLUR
-        GlassLevel.XOS_SHADE_HOME_TINT -> PrefKeys.DEFAULT_XOS_SHADE_HOME_TINT
         GlassLevel.NOTIFICATION_TINT -> PrefKeys.DEFAULT_NOTIFICATION_TINT
         GlassLevel.NOTIFICATION_FOOTER_TINT -> PrefKeys.DEFAULT_NOTIFICATION_FOOTER_TINT
         GlassLevel.HEADS_UP_TINT -> PrefKeys.DEFAULT_HEADS_UP_TINT
