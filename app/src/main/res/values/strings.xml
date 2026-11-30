@@ -101,7 +101,7 @@
     <string name="page_style_summary">Default look for every surface</string>
 
     <string name="mod_background">Background</string>
-    <string name="mod_background_summary">Scrim tint and blur behind the shade</string>
+    <string name="mod_background_summary">Scrim tint, dim, blur and glass divider behind the shade</string>
     <string name="page_background_title">Shade background</string>
     <string name="mod_tiles">Tiles</string>
     <string name="mod_tiles_summary">Glass quick settings tiles</string>
@@ -210,6 +210,10 @@
     <string name="level_media_tint">Media tint</string>
     <string name="level_background_dim">Scrim tint</string>
     <string name="level_background_blur">Background blur</string>
+    <string name="level_shade_dim">Dim background</string>
+    <string name="level_shade_edge_size">Divider thickness</string>
+    <string name="option_shade_edge">Panel divider</string>
+    <string name="option_shade_edge_summary">Glass edge wipes in as the shade opens</string>
     <string name="level_notification_tint">Notification tint</string>
     <string name="level_notification_footer_tint">Footer button tint</string>
     <string name="level_heads_up_tint">Heads-up tint</string>
@@ -265,6 +269,7 @@
     <string name="mod_report_doze">Doze tracking</string>
     <string name="mod_report_capture">Direct screen capture</string>
     <string name="mod_report_dim">Dialog dim tracking</string>
+    <string name="mod_report_shade_edge">Shade dim and divider</string>
     <string name="mod_report_unsupported">Not supported on this build</string>
     <string name="mod_report_paused">Paused after repeated errors</string>
     <plurals name="mod_report_hooks">
