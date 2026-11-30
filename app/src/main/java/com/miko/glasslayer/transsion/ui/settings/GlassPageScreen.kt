@@ -93,7 +93,11 @@ fun GlassPageScreen(page: GlassPage, viewModel: SettingsViewModel, onBack: () ->
                     shadow = styleValue(StyleParam.SHADOW) / PERCENT,
                     tints = page.levels.map { levelValue(it) / PERCENT },
                     pieces = rememberPreviewPieces(page),
-                    sceneDim = if (page == GlassPage.BACKGROUND) levelValue(GlassLevel.BACKGROUND_DIM) / PERCENT else 0f,
+                    sceneDim = if (page == GlassPage.BACKGROUND) {
+                        1f - (1f - levelValue(GlassLevel.BACKGROUND_DIM) / PERCENT) * (1f - levelValue(GlassLevel.SHADE_DIM) / PERCENT)
+                    } else {
+                        0f
+                    },
                     sceneBlurDp = if (page == GlassPage.BACKGROUND) levelValue(GlassLevel.BACKGROUND_BLUR) / PERCENT * SCENE_BLUR_MAX else 0f,
                     showGlass = page.hasStyle,
                     modifier = dimmed

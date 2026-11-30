@@ -15,6 +15,7 @@ object GlassPrefMapper {
         GlassToggle.BRIGHTNESS -> PrefKeys.BRIGHTNESS
         GlassToggle.MEDIA -> PrefKeys.MEDIA
         GlassToggle.SHADE_BACKGROUND -> PrefKeys.SHADE_BACKGROUND
+        GlassToggle.SHADE_EDGE -> PrefKeys.SHADE_EDGE
         GlassToggle.NOTIFICATIONS -> PrefKeys.NOTIFICATIONS
         GlassToggle.HEADS_UP -> PrefKeys.HEADS_UP
         GlassToggle.LOCKSCREEN_NOTIFICATIONS -> PrefKeys.LOCKSCREEN_NOTIFICATIONS
@@ -58,6 +59,8 @@ object GlassPrefMapper {
         GlassLevel.MEDIA_TINT -> PrefKeys.MEDIA_TINT
         GlassLevel.BACKGROUND_DIM -> PrefKeys.BACKGROUND_DIM
         GlassLevel.BACKGROUND_BLUR -> PrefKeys.BACKGROUND_BLUR
+        GlassLevel.SHADE_DIM -> PrefKeys.SHADE_DIM
+        GlassLevel.SHADE_EDGE_SIZE -> PrefKeys.SHADE_EDGE_SIZE
         GlassLevel.NOTIFICATION_TINT -> PrefKeys.NOTIFICATION_TINT
         GlassLevel.NOTIFICATION_FOOTER_TINT -> PrefKeys.NOTIFICATION_FOOTER_TINT
         GlassLevel.HEADS_UP_TINT -> PrefKeys.HEADS_UP_TINT
@@ -112,6 +115,8 @@ object GlassPrefMapper {
         GlassLevel.MEDIA_TINT -> PrefKeys.DEFAULT_MEDIA_TINT
         GlassLevel.BACKGROUND_DIM -> PrefKeys.DEFAULT_BACKGROUND_DIM
         GlassLevel.BACKGROUND_BLUR -> PrefKeys.DEFAULT_BACKGROUND_BLUR
+        GlassLevel.SHADE_DIM -> PrefKeys.DEFAULT_SHADE_DIM
+        GlassLevel.SHADE_EDGE_SIZE -> PrefKeys.DEFAULT_SHADE_EDGE_SIZE
         GlassLevel.NOTIFICATION_TINT -> PrefKeys.DEFAULT_NOTIFICATION_TINT
         GlassLevel.NOTIFICATION_FOOTER_TINT -> PrefKeys.DEFAULT_NOTIFICATION_FOOTER_TINT
         GlassLevel.HEADS_UP_TINT -> PrefKeys.DEFAULT_HEADS_UP_TINT

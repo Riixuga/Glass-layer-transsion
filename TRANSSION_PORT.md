@@ -99,6 +99,38 @@ Hook positions taken from the launcher-glass module that was hand-written for th
 - Dock: `underHotseat` now matches the ROM's own check (direct parent class name, walking its superclass chain for `Hotseat`) before falling back to the parent chain, and logs the overlay's parent when it is not a hotseat so a missing dock can be traced.
 - (still pending device log) system notifications (flashlight/timer/recorder), stacked hide-content rows and lockscreen media remain stock; notification centre / QS blur reduction and dimming remain via ShadeGlass defaults.
 
+## `1.3.0-transsion.12`
+
+- New slider **Dim background** (Background page, `shade_dim`, 0-100 %, default 25). It is separate from **Scrim tint**:
+  Scrim tint scales the AOSP `ScrimController` alpha, which XOS mostly bypasses with its own blur pipeline, so the new dim is
+  drawn by the module itself. Two paths, never stacked:
+  - `com.transsion.systemui.widget.PanelBlurView.draw` (the XOS panel blur): a black rect is drawn right after the blur, so the
+    tiles and notifications on top are not dimmed. Only the instance inside `NotificationShadeWindowView` counts, the
+    keyguard-named ones are skipped. The resource entry name is logged once (`ShadeEdgeGlass: PanelBlurView id '...'`).
+  - Fallback: a touch-transparent `ShadeEdgeView` (DIM layer) added to `NotificationShadeWindowView` directly above `scrim_behind`.
+    It stays quiet for 250 ms after the blur view drew its own dim.
+- New **Panel divider** (Background page, `shade_edge`, on by default) with **Divider thickness** (30-200 %, 36 dp at 100 %).
+  A top-most `ShadeEdgeView` (EDGE layer) draws a band whose bottom edge sits at `expansion * height`: it grows out of the top
+  while the shade opens (wipe in), reverses on close, and fades out over the last 18 % so it leaves the screen instead of
+  sticking to the bottom edge. The band is `ComposeLiquidGlass.drawView` (refraction, reflection, rim from the global style,
+  top edge open so there is no rim line inside the dimmed area), with a plain gradient + 1.5 dp rim when live glass is off or has
+  no frame yet. With the divider off, the dim fades in with the expansion instead of wiping.
+- Expansion comes from the `ShadeExpansionChangeEvent(float, boolean, boolean)` constructor. XOS builds that event in
+  `ShadeExpansionStateManager.dispatchPanelExpansionChanged` from `max(fraction, ccFraction)`, so it covers both the
+  notification centre and the control centre. Hooking the constructor (not the dispatcher) survives R8 inlining.
+- Not run on a device. Log lines to check (filter `ShadeEdgeGlass`): `dim layer at child N of M`, `PanelBlurView id '...'`.
+  `ShadeEdgeGlass` shows hooks = 3 in Status when all targets matched; fewer means one of the three class names differs.
+
+## `1.3.0-transsion.13`
+
+- Opening motion for the notification centre and the quick settings, driven by the same expansion as the divider (no new setting: it follows **Panel divider**):
+  - Blur wipe: the shade's `PanelBlurView` is clipped at the wipe edge, so the blur grows down behind the divider and the background below it stays sharp. Once the shade is fully open the clip is gone and the blur is stock.
+  - Notification stack and quick tile grid slide down by 56 dp at the start of the open and are clipped at the wipe edge, so their content comes out from under the divider.
+  - Quick tile icons appear once the wipe edge reaches them (stepped 6 dp per tile index, so a row fills left to right) and drop 10 dp into place.
+  - The divider's top 55 % (at most 30 dp) fades from transparent to solid, so the band blends into the content above it.
+- `ShadeContentMotion` targets `NotificationStackScrollLayout` and `TileLayout` through their superclass chain (XOS uses `TrNotificationStackScrollLayout`) and skips anything under a keyguard-named ancestor.
+- Not run on a device. Things to check if it looks wrong: the stack or tile grid also driving its own `translationY` in the stock code (the module overrides it while the shade moves), and `getLocationInWindow` including translation when the clip is computed.
+
 ## Known conflicts / next work
 
 - Launcher status after `1.3.0-transsion.8` (hooks written from the dex, not yet seen on a device). The dex shows

@@ -37,6 +37,12 @@ object GlassConfig {
         private set
     var backgroundBlur = PrefKeys.DEFAULT_BACKGROUND_BLUR / 100f
         private set
+    var shadeDim = PrefKeys.DEFAULT_SHADE_DIM / 100f
+        private set
+    var shadeEdge = PrefKeys.DEFAULT_MODULE
+        private set
+    var shadeEdgeSize = PrefKeys.DEFAULT_SHADE_EDGE_SIZE / 100f
+        private set
     var tiles = PrefKeys.DEFAULT_MODULE
         private set
     var footer = PrefKeys.DEFAULT_MODULE
@@ -207,6 +213,14 @@ object GlassConfig {
     val shadeBackgroundActive: Boolean
         get() = isActive && shadeBackground
 
+    // The dim and the divider only need the master switch and the Background page switch. They draw plain colour
+    // when live glass is unavailable, so they do not depend on ComposeLiquidGlass.isAvailable.
+    val shadeDimActive: Boolean
+        get() = enabled && shadeBackground
+
+    val shadeEdgeActive: Boolean
+        get() = enabled && shadeBackground && shadeEdge
+
     val notificationsActive: Boolean
         get() = isActive && notifications
 
@@ -312,6 +326,9 @@ object GlassConfig {
         mediaTint = percent(PrefKeys.MEDIA_TINT, PrefKeys.DEFAULT_MEDIA_TINT)
         backgroundDim = percent(PrefKeys.BACKGROUND_DIM, PrefKeys.DEFAULT_BACKGROUND_DIM)
         backgroundBlur = percent(PrefKeys.BACKGROUND_BLUR, PrefKeys.DEFAULT_BACKGROUND_BLUR)
+        shadeDim = percent(PrefKeys.SHADE_DIM, PrefKeys.DEFAULT_SHADE_DIM)
+        shadeEdge = ModulePrefs.boolean(PrefKeys.SHADE_EDGE, PrefKeys.DEFAULT_MODULE)
+        shadeEdgeSize = percent(PrefKeys.SHADE_EDGE_SIZE, PrefKeys.DEFAULT_SHADE_EDGE_SIZE)
         tiles = ModulePrefs.boolean(PrefKeys.TILES, PrefKeys.DEFAULT_MODULE)
         footer = ModulePrefs.boolean(PrefKeys.FOOTER, PrefKeys.DEFAULT_MODULE)
         brightness = ModulePrefs.boolean(PrefKeys.BRIGHTNESS, PrefKeys.DEFAULT_MODULE)

@@ -29,6 +29,9 @@ object PrefKeys {
     const val MEDIA_TINT = "media_tint"
     const val BACKGROUND_DIM = "background_dim"
     const val BACKGROUND_BLUR = "background_blur"
+    const val SHADE_DIM = "shade_dim"
+    const val SHADE_EDGE = "shade_edge"
+    const val SHADE_EDGE_SIZE = "shade_edge_size"
     const val NOTIFICATIONS = "notifications"
     const val NOTIFICATION_TINT = "notification_tint"
     const val NOTIFICATION_FOOTER_TINT = "notification_footer_tint"
@@ -143,6 +146,8 @@ object PrefKeys {
     const val DEFAULT_MEDIA_TINT = 60f
     const val DEFAULT_BACKGROUND_DIM = 40f
     const val DEFAULT_BACKGROUND_BLUR = 40f
+    const val DEFAULT_SHADE_DIM = 25f
+    const val DEFAULT_SHADE_EDGE_SIZE = 100f
     const val DEFAULT_NOTIFICATION_TINT = 55f
     const val DEFAULT_NOTIFICATION_FOOTER_TINT = 30f
     const val DEFAULT_HEADS_UP_TINT = 55f

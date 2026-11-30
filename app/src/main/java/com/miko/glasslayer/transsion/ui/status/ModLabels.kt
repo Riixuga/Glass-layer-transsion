@@ -9,6 +9,7 @@ internal fun modLabel(name: String): Int? = when (name) {
     "DisplayRootTracker" -> R.string.mod_report_capture
     "WindowDimTracker" -> R.string.mod_report_dim
     "ShadeGlass" -> R.string.page_background_title
+    "ShadeEdgeGlass" -> R.string.mod_report_shade_edge
     "QsTileGlass" -> R.string.page_tiles_title
     "QsFooterGlass" -> R.string.page_footer_title
     "BrightnessGlass" -> R.string.page_brightness_title
