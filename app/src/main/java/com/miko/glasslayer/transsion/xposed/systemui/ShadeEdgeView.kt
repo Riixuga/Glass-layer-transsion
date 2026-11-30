@@ -72,7 +72,8 @@ internal class ShadeEdgeView(context: Context, private val layer: Layer) : View(
     private fun drawEdge(canvas: Canvas) {
         if (!GlassConfig.shadeEdgeActive || !ShadeEdgeGlass.expansionSeen) return
         val progress = ShadeEdgeGlass.progress
-        if (progress <= 0f || width <= 0 || height <= 0) return
+        // Once the shade is open the band is gone: it is a wipe, not a permanent line over the notifications.
+        if (progress <= 0f || progress >= 1f || width <= 0 || height <= 0) return
 
         val fade = 1f
         if (fade <= 0f) return
