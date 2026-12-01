@@ -106,6 +106,7 @@ object ShadeEdgeGlass {
     private var traceCount = 0
     private var lastClosing = false
     private var lastHidden = -1
+    private val stackSeen = HashSet<String>()
 
     /** Last alpha the stock asked for on each view, so a fade to 0 is only held for views that were visible. */
     private val stockAlpha = WeakHashMap<View, Float>()
@@ -207,10 +208,20 @@ object ShadeEdgeGlass {
             }
         }
 
+        // Diagnostics only: the stock call chain behind a visibility change or a fade to 0 on a shade child while closing.
+        hooks += viewClass.hookAll("setVisibility") { chain ->
+            val view = chain.thisObject as? View
+            if (view != null && closing && isShadeChild(view)) {
+                traceStack("setVisibility ${chain.args.getOrNull(0)} on ${view.javaClass.simpleName}")
+            }
+            chain.proceed()
+        }
+
         hooks += viewClass.hookAll("setAlpha") { chain ->
             val view = chain.thisObject as? View
             val value = chain.args.getOrNull(0) as? Float
             if (view == null || value == null) return@hookAll chain.proceed()
+            if (closing && value <= 0f && isShadeChild(view)) traceStack("setAlpha 0 on ${view.javaClass.simpleName}")
             if (!closing) {
                 stockAlpha[view] = value
                 return@hookAll chain.proceed()
@@ -302,21 +313,12 @@ object ShadeEdgeGlass {
             finishClose()
             return
         }
-        if (value > previous && closing) {
-            // Opening again from the middle of a close: the wipe takes over from the content that stayed on screen.
-            finishClose()
-            return
-        }
         if (value >= previous || closing) return
         val window = windows.keys.firstOrNull { it.isAttachedToWindow } ?: return
         closing = true
         trace("close started at progress $progress")
         noteOnce("close-start", "close follows the divider from ${wipeEdge(window.height).roundToInt()} px")
     }
-
-    /** True while the shade is closing: the content, the blur and the backdrop stay as they are, and the shade just goes. */
-    internal val closingNow: Boolean
-        get() = closing
 
     private fun finishClose() {
         if (!closing) return
@@ -339,7 +341,7 @@ object ShadeEdgeGlass {
     // below itself while the stock window blur stays on above it.
     private fun syncBackdrop() {
         val window = windows.keys.firstOrNull { it.isAttachedToWindow } ?: return
-        if (wipeActive() && !closing && progress > CLOSED_PROGRESS && progress < OPEN_PROGRESS) {
+        if (wipeActive() && progress > CLOSED_PROGRESS && progress < OPEN_PROGRESS) {
             ShadeBackdrop.start(window)
         } else {
             ShadeBackdrop.stop()
@@ -414,7 +416,7 @@ object ShadeEdgeGlass {
 
     private fun push() {
         if (!wipeActive()) finishClose()
-        val clip = wipeActive() && !closing && progress > CLOSED_PROGRESS && progress < OPEN_PROGRESS
+        val clip = wipeActive() && progress > CLOSED_PROGRESS && progress < OPEN_PROGRESS
         windows.keys.toList().forEach { window ->
             val measured = measureRest(window)
             // The rest position is only read while the shade is open. Measuring it during a close would follow the rows as
@@ -628,7 +630,7 @@ object ShadeEdgeGlass {
 
     // Null when the blur is not moving (fully open, not the shade panel, or the feature is off): it draws as stock.
     private fun panelWipeEdge(view: View): Float? {
-        if (!wipeActive() || !shadeOpen || !isShadePanel(view) || closing) return null
+        if (!wipeActive() || !shadeOpen || !isShadePanel(view)) return null
         blurViews[view] = true
         val edge = dividerBottom(view.height, view.resources.displayMetrics.density)
         return if (edge >= view.height) null else edge
@@ -639,7 +641,7 @@ object ShadeEdgeGlass {
         val amount = GlassConfig.shadeDim
         if (amount <= 0f) return
         blurViews[view] = true
-        val edge = if (closing) view.height.toFloat() else dividerBottom(view.height, view.resources.displayMetrics.density)
+        val edge = dividerBottom(view.height, view.resources.displayMetrics.density)
         if (edge <= 0f) return
         panelDimAt = SystemClock.uptimeMillis()
         canvas.save()
@@ -671,6 +673,17 @@ object ShadeEdgeGlass {
         if (traceCount >= TRACE_LIMIT) return
         traceCount++
         HookEnv.log("ShadeEdgeGlass: $message")
+    }
+
+    /** Logs which stock method led here, once per distinct caller chain. Used to find what moves the shade while it closes. */
+    internal fun traceStack(label: String) {
+        if (traceCount >= TRACE_LIMIT) return
+        val chain = Throwable().stackTrace
+            .filter { !it.className.contains("ShadeEdge") && !it.className.contains("ShadeGlass") && !it.className.contains("xposed") }
+            .take(4)
+            .joinToString(" < ") { it.className.substringAfterLast('.') + "." + it.methodName }
+        if (!stackSeen.add(label + chain)) return
+        trace("$label from $chain")
     }
 
     private fun noteOnce(key: String, message: String) {
