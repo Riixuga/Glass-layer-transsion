@@ -121,13 +121,10 @@ object ShadeGlass {
                 val title = (args[0].field("mWindowAttributes") as? WindowManager.LayoutParams)?.title?.toString()
                 if (title != SHADE_WINDOW_TITLE) return@proceedWithArgs
                 Guard.run("ShadeGlass.zoom", Unit) { trackZoom(args[0], args.getOrNull(2) as? Float) }
+                if (!GlassConfig.shadeBackgroundActive) return@proceedWithArgs
                 val radius = args[1] as? Int ?: return@proceedWithArgs
                 if (radius <= 0) return@proceedWithArgs
-                // While the divider wipes, the open radius is held (see ShadeEdgeGlass.windowBlurRadius).
-                if (ShadeEdgeGlass.wipeActive()) ShadeEdgeGlass.traceStack("applyBlur $radius")
-                val held = ShadeEdgeGlass.windowBlurRadius(radius)
-                args[1] = if (GlassConfig.shadeBackgroundActive) (held * GlassConfig.backgroundBlur).roundToInt() else held
-                ShadeEdgeGlass.recordWindowBlur(args[1] as? Int ?: 0)
+                args[1] = (radius * GlassConfig.backgroundBlur).roundToInt()
             }
         }
         return hooks
