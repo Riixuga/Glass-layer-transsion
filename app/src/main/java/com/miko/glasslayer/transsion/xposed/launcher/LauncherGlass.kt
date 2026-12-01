@@ -5,6 +5,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
+import android.os.SystemClock
 import android.view.View
 import com.miko.glasslayer.transsion.data.source.PrefKeys
 import com.miko.glasslayer.transsion.xposed.glass.BackdropCapture
@@ -15,6 +16,7 @@ import com.miko.glasslayer.transsion.xposed.hook.call
 import com.miko.glasslayer.transsion.xposed.hook.callStatic
 import com.miko.glasslayer.transsion.xposed.hook.field
 import com.miko.glasslayer.transsion.xposed.hook.findMethod
+import com.miko.glasslayer.transsion.xposed.hook.hookAllBefore
 import com.miko.glasslayer.transsion.xposed.hook.intercept
 import com.miko.glasslayer.transsion.xposed.systemui.GlassConfig
 import com.miko.glasslayer.transsion.xposed.systemui.ViewGlassUnderlay
@@ -47,6 +49,7 @@ object LauncherGlass {
     private const val FOLDER_ICON = "com.android.launcher3.folder.FolderIcon"
     private const val FOLDER_ICON_XOS = "com.android.launcher3.folder.TrFolderIcon"
     private const val OVERLAY_LAYOUT = "com.transsion.launcher3.widgets.view.SmoothRoundWidgetLayout"
+    private const val PREVIEW_BG = "com.android.launcher3.folder.PreviewBackground"
     private const val BLUR_HELPER = "com.transsion.launcher3.gaussian.TrUnionGaussianBlurHelper"
     private const val SURFACE = PrefKeys.NOTIFICATIONS
     private const val CORNER_DP = 26f
@@ -57,12 +60,13 @@ object LauncherGlass {
     private val stockBlurOff = Collections.newSetFromMap(WeakHashMap<View, Boolean>())
     private val cornerCache = WeakHashMap<View, Float>()
     private val tileRect = Rect()
+    private val glassDrawn = WeakHashMap<View, Long>()
     private val fallbackFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val fallbackRim = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val fallbackRect = RectF()
 
     fun install(): Int = installOverlay() + installHotseat() + installDock() + installFolderIcon() +
-        installUnionBlur() + installFolder()
+        installUnionBlur() + installFolder() + installDispatchDrawDock() + installDispatchDrawFolder()
 
     // The dock pill surface. Its draw paints the stock fill first, so the glass is drawn here and the stock
     // frame is skipped entirely; the overlay only holds that fill, the icons are drawn by the hotseat.
@@ -90,6 +94,7 @@ object LauncherGlass {
             return null
         }
         disableStockBlur(view)
+        glassDrawn[view] = SystemClock.uptimeMillis()
         note("dock: glass drawn on the hotseat overlay")
         // The stock fill is the only thing this view paints; skipping the frame leaves the glass visible.
         return null
@@ -169,6 +174,7 @@ object LauncherGlass {
                 ?.coerceAtMost(half)
                 ?: half
             val drawn = drawGlass(hotseat, canvas, rect, radius, TAG_DOCK)
+            if (drawn) glassDrawn[hotseat] = SystemClock.uptimeMillis()
             note(if (drawn) "dock: glass drawn" else "dock: waiting for the backdrop")
             return result
         } finally {
@@ -191,13 +197,14 @@ object LauncherGlass {
         if (!GlassConfig.glassAvailable) return chain.proceed()
         val rect = tileBounds(view) ?: return chain.proceed()
         val radius = cornerRadius(view, rect)
+        val clip = folderClipPath(view)
+        val saved = if (clip != null) canvas.save() else 0
+        if (clip != null) canvas.clipPath(clip)
         val drawn = drawGlass(view, canvas, rect, radius, TAG_FOLDER)
-        if (!drawn) {
-            drawFallback(view, canvas, rect, radius)
-            note("folder: live backdrop unavailable, dark fallback drawn")
-            return null
-        }
+        if (clip != null) canvas.restoreToCount(saved)
+        if (!drawn) return chain.proceed()
         disableStockBlur(view)
+        glassDrawn[view] = SystemClock.uptimeMillis()
         note("folder: glass drawn on the folder tile")
         return null
     }
@@ -261,6 +268,50 @@ object LauncherGlass {
                 chain.proceed()
             } != null
         ) 1 else 0
+    }
+
+    // XOS paints some of its shapes during dispatchDraw, so the glass is also drawn there when the
+    // primary draw hook did not already cover this frame.
+    private fun installDispatchDrawDock(): Int {
+        var hooks = 0
+        listOf(OVERLAY_LAYOUT).forEach { name ->
+            val type = HookEnv.findClass(name) ?: return@forEach
+            hooks += type.hookAllBefore("dispatchDraw") { chain ->
+                val view = chain.thisObject as? View ?: return@hookAllBefore
+                val canvas = chain.args.firstOrNull() as? Canvas ?: return@hookAllBefore
+                if (!GlassConfig.glassAvailable) return@hookAllBefore
+                if (!(view in overlayViews || underHotseat(view))) return@hookAllBefore
+                if (SystemClock.uptimeMillis() - (glassDrawn[view] ?: 0L) < 50L) return@hookAllBefore
+                val rect = RectF(0f, 0f, view.width.toFloat(), view.height.toFloat())
+                if (rect.width() < 8f || rect.height() < 8f) return@hookAllBefore
+                val radius = cornerRadius(view, rect)
+                val drawn = drawGlass(view, canvas, rect, radius, TAG_DOCK)
+                if (drawn) glassDrawn[view] = SystemClock.uptimeMillis()
+            }
+        }
+        return hooks
+    }
+
+    private fun installDispatchDrawFolder(): Int {
+        var hooks = 0
+        listOf(FOLDER_ICON, FOLDER_ICON_XOS).forEach { name ->
+            val type = HookEnv.findClass(name) ?: return@forEach
+            hooks += type.hookAllBefore("dispatchDraw") { chain ->
+                val view = chain.thisObject as? View ?: return@hookAllBefore
+                val canvas = chain.args.firstOrNull() as? Canvas ?: return@hookAllBefore
+                if (!GlassConfig.glassAvailable) return@hookAllBefore
+                if (SystemClock.uptimeMillis() - (glassDrawn[view] ?: 0L) < 50L) return@hookAllBefore
+                val rect = tileBounds(view) ?: return@hookAllBefore
+                val radius = cornerRadius(view, rect)
+                val clip = folderClipPath(view)
+                val saved = if (clip != null) canvas.save() else 0
+                if (clip != null) canvas.clipPath(clip)
+                val drawn = drawGlass(view, canvas, rect, radius, TAG_FOLDER)
+                if (clip != null) canvas.restoreToCount(saved)
+                if (drawn) glassDrawn[view] = SystemClock.uptimeMillis()
+            }
+        }
+        return hooks
     }
 
     private fun attachFolder(view: View) {
@@ -331,6 +382,45 @@ object LauncherGlass {
         val radius = if (stock > 0f) min(stock, half) else min(CORNER_DP * view.resources.displayMetrics.density, half)
         if (radius > 0f) cornerCache[view] = radius
         return radius
+    }
+
+    // XOS paints the folder tile's shape from PreviewBackground; mirror that shape so the glass
+    // follows the real icon outline instead of a plain rounded rect.
+    private fun folderClipPath(view: View): android.graphics.Path? {
+        val candidates = ArrayList<Any?>()
+        try { candidates.add(view.field("mBackground")) } catch (_: Throwable) {}
+        candidates.add(view)
+        for (target in candidates) {
+            if (target == null) continue
+            var clazz: Class<*>? = target.javaClass
+            while (clazz != null) {
+                if (clazz.name.contains("PreviewBackground")) {
+                    val method = clazz.findMethod("getClipPath")
+                    if (method != null) {
+                        try {
+                            val result = method.invoke(target)
+                            if (result is android.graphics.Path) return result
+                        } catch (_: Throwable) {}
+                    }
+                }
+                clazz = clazz.superclass
+            }
+        }
+        // Fall back to searching the known class name directly.
+        val known = HookEnv.findClass(PREVIEW_BG, "com.transsion.launcher3.folder.PreviewBackground")
+        if (known != null) {
+            candidates.forEach { target ->
+                if (target == null || !known.isInstance(target)) return@forEach
+                val method = known.findMethod("getClipPath")
+                if (method != null) {
+                    try {
+                        val result = method.invoke(target)
+                        if (result is android.graphics.Path) return result
+                    } catch (_: Throwable) {}
+                }
+            }
+        }
+        return null
     }
 
     private fun note(message: String) {
