@@ -71,6 +71,7 @@ object ShadeEdgeGlass {
     /** ...and as shut from here, so a settling fraction of 0.001 never leaves the content clipped either. */
     private const val CLOSED_PROGRESS = 0.002f
     private const val HIDDEN_KEY = -1L
+    private const val TRACE_LIMIT = 120
 
     private const val SHADE_WINDOW = "${SystemUiModule.PACKAGE}.shade.NotificationShadeWindowView"
     private const val SHADE_WINDOW_SUFFIX = "NotificationShadeWindowView"
@@ -101,6 +102,10 @@ object ShadeEdgeGlass {
 
     /** Alpha the stock asked for while the close was flooring it, restored when the close ends. */
     private val requestedAlpha = WeakHashMap<View, Float>()
+
+    private var traceCount = 0
+    private var lastClosing = false
+    private var lastHidden = -1
 
     /** Last alpha the stock asked for on each view, so a fade to 0 is only held for views that were visible. */
     private val stockAlpha = WeakHashMap<View, Float>()
@@ -190,6 +195,18 @@ object ShadeEdgeGlass {
         // Alpha, close only: the stock fade of the shade's children is held at fully visible, so the divider alone removes
         // them. A view that was already hidden on purpose (the collapsed children of a notification group) stays at 0.
         // Blur views hold at 1 as before.
+        // Diagnostics only: which stock properties still move a shade child during a close. Nothing is changed here.
+        for (property in arrayOf("setScaleX", "setScaleY", "setTranslationX", "setRotation")) {
+            hooks += viewClass.hookAll(property) { chain ->
+                val view = chain.thisObject as? View
+                if (view != null && closing && isShadeChild(view)) {
+                    val value = chain.args.getOrNull(0)
+                    noteOnce("$property-${view.javaClass.name}", "$property during close on ${view.javaClass.simpleName}: $value")
+                }
+                chain.proceed()
+            }
+        }
+
         hooks += viewClass.hookAll("setAlpha") { chain ->
             val view = chain.thisObject as? View
             val value = chain.args.getOrNull(0) as? Float
@@ -212,7 +229,6 @@ object ShadeEdgeGlass {
                     stockAlpha[view] = 0f
                     return@hookAll chain.proceed()
                 }
-                requestedAlpha[view] = value
                 return@hookAll chain.proceedWithArgs { args -> args[0] = 1f }
             }
             stockAlpha[view] = value
@@ -289,12 +305,14 @@ object ShadeEdgeGlass {
         if (value >= previous || closing) return
         val window = windows.keys.firstOrNull { it.isAttachedToWindow } ?: return
         closing = true
+        trace("close started at progress $progress")
         noteOnce("close-start", "close follows the divider from ${wipeEdge(window.height).roundToInt()} px")
     }
 
     private fun finishClose() {
         if (!closing) return
         closing = false
+        trace("close finished: progress $progress, held ${held.size}, requested alpha ${requestedAlpha.size}")
         // The stock owns these views again: the held translation goes back to rest.
         held.keys.toList().forEach { view ->
             Guard.run("ShadeEdgeGlass.closeReset", Unit) { view.translationY = 0f }
@@ -399,6 +417,12 @@ object ShadeEdgeGlass {
             }
             val density = window.resources.displayMetrics.density
             syncContent(window, if (clip) dividerBottom(window.height, density) else Float.NaN)
+        }
+        val hidden = clipped.values.count { it == HIDDEN_KEY }
+        if (closing != lastClosing || hidden != lastHidden) {
+            trace("wipe progress $progress, rest $rest, clip $clip, hidden layers $hidden, closing $closing")
+            lastClosing = closing
+            lastHidden = hidden
         }
         if (clip || clipped.isNotEmpty()) {
             blurViews.keys.toList().forEach { blur ->
@@ -631,6 +655,13 @@ object ShadeEdgeGlass {
             noteOnce("blur-$name", "PanelBlurView id '$name' in the shade window")
             !name.contains("keyguard")
         }
+    }
+
+    // A bounded trace: the first lines only, so the report stays readable.
+    private fun trace(message: String) {
+        if (traceCount >= TRACE_LIMIT) return
+        traceCount++
+        HookEnv.log("ShadeEdgeGlass: $message")
     }
 
     private fun noteOnce(key: String, message: String) {
