@@ -65,7 +65,7 @@ internal class ShadeEdgeView(context: Context, private val layer: Layer) : View(
             canvas.drawColor(ShadeEdgeGlass.dimColor(amount))
             return
         }
-        val edge = ShadeEdgeGlass.wipeEdge(height)
+        val edge = ShadeEdgeGlass.dividerBottom(height, density)
         if (edge <= 0f) return
         canvas.save()
         canvas.clipPath(ShadeEdgeGlass.wipeClip(this, edge))
@@ -75,10 +75,11 @@ internal class ShadeEdgeView(context: Context, private val layer: Layer) : View(
         // the shade is dragged open and is gone (nothing left outside) once the shade is fully open.
         val outside = amount * progress
         if (outside <= 0f) return
-        paint.reset()
-        paint.isAntiAlias = true
-        paint.color = ShadeEdgeGlass.dimColor(outside)
-        canvas.drawRect(0f, edge, width.toFloat(), height.toFloat(), paint)
+        canvas.save()
+        canvas.clipPath(ShadeEdgeGlass.outsideClip(this, edge))
+        canvas.clipRect(0f, 0f, width.toFloat(), ShadeEdgeGlass.navTop(this))
+        canvas.drawColor(ShadeEdgeGlass.dimColor(outside))
+        canvas.restore()
     }
 
     private fun drawEdge(canvas: Canvas) {
@@ -88,24 +89,26 @@ internal class ShadeEdgeView(context: Context, private val layer: Layer) : View(
 
         val top = ShadeEdgeGlass.wipeEdge(height)
         if (top <= 0f) return
-        // The window blur covers the whole shade window and cannot be clipped by a view, so the screen behind the shade
-        // is painted back over the part the divider has not reached: above the edge stays blurred, below it is sharp.
-        if (ShadeEdgeGlass.drawBackdropBelow(this, canvas, top) && GlassConfig.shadeDimActive) {
-            // The patch covers the dim the DIM layer draws below the edge, so that dim is repeated on top of it.
-            val outside = GlassConfig.shadeDim * progress
-            if (outside > 0f) {
-                paint.reset()
-                paint.isAntiAlias = true
-                paint.color = ShadeEdgeGlass.dimColor(outside)
-                canvas.drawRect(0f, top, width.toFloat(), height.toFloat(), paint)
-            }
-        }
-
-        // Solid, visible divider band (from the working 727232b style) so the divider is not just a flat hairline.
+        // Solid divider band. Its bottom edge is the outline the blur, the content and the screen capture all end on.
         val thickness = BASE_DP * density * GlassConfig.shadeEdgeSize
         val bottom = min(height.toFloat(), top + thickness)
         val bandHeight = bottom - top
         if (bandHeight < MIN_BAND_DP * density) return
+
+        // The window blur covers the whole shade window and cannot be clipped by a view. The screen behind the shade is
+        // painted back outside the divider's own shape: its rounded bottom edge. The blur and the content above it end on the
+        // same outline as the divider, instead of on a flat line.
+        if (ShadeEdgeGlass.drawBackdropBelow(this, canvas, bottom) && GlassConfig.shadeDimActive) {
+            // The patch covers the dim the DIM layer draws outside the divider, so that dim is repeated on top of it.
+            val outside = GlassConfig.shadeDim * progress
+            if (outside > 0f) {
+                canvas.save()
+                canvas.clipPath(ShadeEdgeGlass.outsideClip(this, bottom))
+                canvas.clipRect(0f, 0f, width.toFloat(), ShadeEdgeGlass.navTop(this))
+                canvas.drawColor(ShadeEdgeGlass.dimColor(outside))
+                canvas.restore()
+            }
+        }
 
         // Top corners square and flush with the cut, bottom corners round.
         val round = min(bandHeight, thickness) / 2f
