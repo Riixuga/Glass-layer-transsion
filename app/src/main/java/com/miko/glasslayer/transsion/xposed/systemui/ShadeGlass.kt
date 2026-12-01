@@ -124,6 +124,7 @@ object ShadeGlass {
                 val radius = args[1] as? Int ?: return@proceedWithArgs
                 if (radius <= 0) return@proceedWithArgs
                 // While the divider wipes, the open radius is held (see ShadeEdgeGlass.windowBlurRadius).
+                if (ShadeEdgeGlass.wipeActive()) ShadeEdgeGlass.traceStack("applyBlur $radius")
                 val held = ShadeEdgeGlass.windowBlurRadius(radius)
                 args[1] = if (GlassConfig.shadeBackgroundActive) (held * GlassConfig.backgroundBlur).roundToInt() else held
                 ShadeEdgeGlass.recordWindowBlur(args[1] as? Int ?: 0)
