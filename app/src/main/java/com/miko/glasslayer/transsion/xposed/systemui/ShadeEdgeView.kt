@@ -6,8 +6,6 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
-import android.graphics.PorterDuff
-import android.graphics.PorterDuffXfermode
 import android.graphics.Shader
 import android.os.SystemClock
 import android.view.MotionEvent
@@ -61,36 +59,59 @@ internal class ShadeEdgeView(context: Context, private val layer: Layer) : View(
         // Without the wipe the dim fades in with the expansion instead of popping on at full strength.
         val amount = GlassConfig.shadeDim * (if (wipe || !ShadeEdgeGlass.expansionSeen) 1f else ShadeEdgeGlass.progress)
         if (amount <= 0f) return
+        val progress = ShadeEdgeGlass.progress
+        if (!wipe || progress >= 1f) {
+            // Fully open: one dim over the whole window, so nothing stays brighter below the last notification row.
+            canvas.drawColor(ShadeEdgeGlass.dimColor(amount))
+            return
+        }
         val edge = ShadeEdgeGlass.wipeEdge(height)
         if (edge <= 0f) return
         canvas.save()
         canvas.clipPath(ShadeEdgeGlass.wipeClip(this, edge))
         canvas.drawColor(ShadeEdgeGlass.dimColor(amount))
         canvas.restore()
+        // Below the divider the background darkens as the divider goes down, so the wipe edge reads as a boundary while
+        // the shade is dragged open and is gone (nothing left outside) once the shade is fully open.
+        val outside = amount * progress
+        if (outside <= 0f) return
+        paint.reset()
+        paint.isAntiAlias = true
+        paint.color = ShadeEdgeGlass.dimColor(outside)
+        canvas.drawRect(0f, edge, width.toFloat(), height.toFloat(), paint)
     }
 
     private fun drawEdge(canvas: Canvas) {
         if (!GlassConfig.shadeEdgeActive || !ShadeEdgeGlass.expansionSeen) return
         val progress = ShadeEdgeGlass.progress
-        // Once the shade is open the band is gone: it is a wipe, not a permanent line over the notifications.
         if (progress <= 0f || progress >= 1f || width <= 0 || height <= 0) return
 
-        val fade = 1f
-        if (fade <= 0f) return
+        val top = ShadeEdgeGlass.wipeEdge(height)
+        if (top <= 0f) return
+        // The window blur covers the whole shade window and cannot be clipped by a view, so the screen behind the shade
+        // is painted back over the part the divider has not reached: above the edge stays blurred, below it is sharp.
+        if (ShadeEdgeGlass.drawBackdropBelow(this, canvas, top) && GlassConfig.shadeDimActive) {
+            // The patch covers the dim the DIM layer draws below the edge, so that dim is repeated on top of it.
+            val outside = GlassConfig.shadeDim * progress
+            if (outside > 0f) {
+                paint.reset()
+                paint.isAntiAlias = true
+                paint.color = ShadeEdgeGlass.dimColor(outside)
+                canvas.drawRect(0f, top, width.toFloat(), height.toFloat(), paint)
+            }
+        }
 
+        // Solid, visible divider band (from the working 727232b style) so the divider is not just a flat hairline.
         val thickness = BASE_DP * density * GlassConfig.shadeEdgeSize
-        val bottom = ShadeEdgeGlass.wipeEdge(height)
-        // The band is clamped to the screen: it grows out of the top edge while the wipe starts.
-        val top = max(0f, bottom - thickness)
+        val bottom = min(height.toFloat(), top + thickness)
         val bandHeight = bottom - top
         if (bandHeight < MIN_BAND_DP * density) return
 
-        // Top corners square and open (no rim there, the band continues into the dimmed area), bottom corners round.
+        // Top corners square and flush with the cut, bottom corners round.
         val round = min(bandHeight, thickness) / 2f
         radii.fill(0f)
         for (index in 4..7) radii[index] = round
 
-        // The band is drawn into its own layer so the top fade can mask it without touching what is behind it.
         val layer = canvas.saveLayer(0f, top, width.toFloat(), bottom, null)
         var drawn = false
         if (GlassConfig.glassAvailable) {
@@ -108,12 +129,12 @@ internal class ShadeEdgeView(context: Context, private val layer: Layer) : View(
                 0f,
                 GLASS_TINT,
                 surface.style,
-                alpha = fade,
+                alpha = 1f,
                 key = EDGE_KEY,
                 openSmallEdges = true
             )
         }
-        if (!drawn) drawFallback(canvas, top, bottom, fade)
+        if (!drawn) drawFallback(canvas, top, bottom, 1f)
         fadeTop(canvas, top, bottom)
         canvas.restoreToCount(layer)
     }
@@ -135,7 +156,7 @@ internal class ShadeEdgeView(context: Context, private val layer: Layer) : View(
         if (fadeHeight <= 0f) return
         paint.reset()
         paint.isAntiAlias = true
-        paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+        paint.xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.DST_IN)
         paint.shader = LinearGradient(
             0f, top, 0f, top + fadeHeight,
             intArrayOf(0x00000000, 0xFF000000.toInt()), null, Shader.TileMode.CLAMP
