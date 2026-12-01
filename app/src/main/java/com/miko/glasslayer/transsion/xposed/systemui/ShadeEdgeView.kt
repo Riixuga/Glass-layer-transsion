@@ -128,8 +128,8 @@ internal class ShadeEdgeView(context: Context, private val layer: Layer) : View(
                 width.toFloat(),
                 bandHeight,
                 radii,
-                // No backdrop blur: the lens only refracts and adds the rim, so the content behind stays readable.
-                0f,
+                // The band takes the same blur as the window above it, so the divider reads as part of the blurred area.
+                ShadeEdgeGlass.windowBlurPx,
                 GLASS_TINT,
                 surface.style,
                 alpha = 1f,
