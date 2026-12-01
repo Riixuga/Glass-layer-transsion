@@ -126,42 +126,9 @@ Hook positions taken from the launcher-glass module that was hand-written for th
 - Shade opening and closing motion is only the wipe, driven by the expansion and following the divider. Notifications, quick tiles and their category labels do not slide, stagger or fade: every direct child of the shade window (except the overlays, the blur and the status/navigation bars) is clipped with `clipBounds` at the wipe edge, so the content is cut by the same line the blur and dim end at while opening and while closing.
 - The stock motion of the content is held at rest while the wipe runs: `View.setTranslationY` / `View.setAlpha` are hooked on `android.view.View` (the shade classes inherit them, so hooking the subclasses attached nothing) and, for the notification stack, the notification rows, `NotificationPanelView`, `TileLayout`, `QSPanel`/`QSContainer`/`QSTile` and the shade `PanelBlurView`, a slide is pinned to translation 0 and a fade to alpha 1. Alpha 0 and a translation of a full height (the stock way of parking the other panel off screen) are left alone. The blur alpha is held at 1, so the blur is wiped away with the divider instead of fading out on close.
 - Blur and dim are clipped at the divider edge with rounded bottom corners (the divider band's own radius), so the blur edge curves with the divider. Below the divider the home screen is neither blurred nor dimmed.
-- Rest position: the wipe stops at the bottom of the lowest visible notification row (+4 dp). It wipes in on open and back out on close, and the divider band is hidden once the shade is fully open, so it only shows while the wipe runs. With no notification row on screen it falls back to the full height. The position is measured only while the shade is fully open: measuring it during a close followed the rows as they were hidden and made the wipe edge jump to the full height instead of retreating.
-- The cut follows the divider's shape, not a straight line: each clipped layer gets a rounded-rect outline (the divider band's radius) through `ViewOutlineProvider` + `clipToOutline`, on top of the `clipBounds` rectangle that guarantees nothing shows past the edge. When a close starts, the shade layers that were on screen are remembered and their alpha/translation are pinned while the shade is still visible, so the stock collapse cannot drop them to alpha 0 before the wipe has eaten them; a panel that was already parked at alpha 0 stays hidden, so the two panels cannot both show.
-- The band hangs *below* the wipe edge instead of over the last row, so the content it cuts stays fully visible instead of being washed out under the glass. Its top edge is square and flush with the cut, its bottom corners round.
-- The blur of the shade is clipped too: every blur layer found down the window tree (class name contains `Blur`) is cut with the same rounded outline, so the blurred background ends where the divider is. If a build blurs the whole NotificationShade window at the window level (`BlurUtils.applyBlur`) instead of drawing a blur layer, no client-side clip can cut it; the dim below the divider is then what marks the edge.
-- Below the divider the background is dimmed progressively: the dim outside the wipe grows with the expansion, so the further down the divider is dragged the darker that area gets, and it disappears once the shade is fully open. Fully open, the dim covers the whole window (the wipe rest position does not leave the bottom brighter).
-- Not run on a device. Check the rest position against the last notification row, that the control centre and the notification centre both wipe (and not both show at once), that the cut corners and the blur end on the divider while opening and closing, and the log lines filtered by `ShadeEdgeGlass` (`shade layer wiped with the divider: <class>`, `blur layer wiped with the divider: <class>`, `close wipe holds N shade layer(s)`).
-
-## Shade wipe rework (after `1.3.0-transsion.13`)
-
-Device feedback on `.13`: notifications disappeared after a swipe down and up, grouped (stacked) rows vanished while
-opening, the close played a little and then froze the content, the quick tiles still vanished the moment the close
-started, the divider was a solid bar, and the blur was still the whole window. Each of those traced back to one cause.
-
-- The `View.setAlpha` / `View.setTranslationY` pinning is gone. Pinning content to `translationY = 0` and `alpha = 1` was
-  what fought the stock collapse: the stock moved a row away, the pin pulled it back ("the content reappears and just sits
-there"), and the alpha left at 1 stayed stuck after the close. The close now replaces the stock translation of the
-  **top-level shade containers only**, with the exact distance the divider travelled (`edge - edgeAtCloseStart`), so the
-  content scrolls up with the divider instead of popping away, and the containers are put back at 0 as soon as the shade
-  is shut, so nothing stale is left for the next open.
-- Alpha is only *floored* at the expansion while the shade closes, for content views that the stock is fading out. It is
-  never raised from 0, so collapsed group children and the off-screen panel stay hidden, and the stock's own value is
-  restored when the close ends (no stuck alpha, no content lost after a close).
-- Clip thresholds are tolerant (`0.002` / `0.995`). A shade that settles at `0.001` or `0.998` no longer stays clipped:
-  that is what kept rows hidden after a swipe down-then-up and cut stacked notifications at the bottom.
-- The divider band is transparent. `drawFallback` (white gradient + rim) and the glass tint are removed, so the circled
-  area shows the background itself; only a 1 dp hairline marks the cut, and the content is clipped at that line, i.e.
-  behind the layer.
-- Blur below the divider: the XOS blur is applied to the whole `NotificationShade` window by `BlurUtils.applyBlur`, and a
-  view clip cannot cut a compositor blur. [ShadeBackdrop] now captures the screen *behind* the shade (all system window
-  layers excluded, 0.75 scale, 30 fps) only while the shade is partly open, and the divider layer paints that capture
-  back below its edge: above the divider stays blurred, below it the background is sharp and gets the progressive dim.
-  Capture stops at rest, and if no frame arrives the stock look is kept.
-- Not run on a device. Log lines to check (filter `ShadeEdgeGlass`): `close follows the divider from N px`,
-  `shade layer wiped with the divider: <class>`, `blur layer wiped with the divider: <class>`. If the area below the
-  divider is still blurred, the capture produced no frame — check `BackdropCapture` / `ScreenCaptureBridge` lines for the
-  reason (capture unavailable in this process, or the shade window layer was not excluded).
+- Rest position: the wipe stops at the bottom of the lowest visible notification row (+4 dp). It wipes in on open and back out on close, and the divider band is hidden once the shade is fully open, so it only shows while the wipe runs. With no notification row on screen it falls back to the full height.
+- The divider glass samples the backdrop without blur (refraction and rim only), so the content behind it is not washed out. Its top 55 % (at most 30 dp) fades in.
+- Not run on a device. Check the rest position against the last notification row, that the control centre and the notification centre both wipe (and not both show at once), and the log lines filtered by `ShadeEdgeGlass`.
 
 ## Known conflicts / next work
 
