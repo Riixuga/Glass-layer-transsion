@@ -3,7 +3,6 @@ package com.miko.glasslayer.transsion.xposed.systemui
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Outline
-import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
@@ -13,7 +12,6 @@ import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
-import android.view.ViewParent
 import android.widget.FrameLayout
 import com.miko.glasslayer.transsion.xposed.hook.Guard
 import com.miko.glasslayer.transsion.xposed.hook.HookEnv
@@ -21,7 +19,9 @@ import com.miko.glasslayer.transsion.xposed.hook.hookAll
 import com.miko.glasslayer.transsion.xposed.hook.hookAllAfter
 import com.miko.glasslayer.transsion.xposed.hook.intercept
 import com.miko.glasslayer.transsion.xposed.hook.proceedWithArgs
+import java.util.Collections
 import java.util.WeakHashMap
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -37,19 +37,13 @@ import kotlin.math.roundToInt
  *    overlay and the fallback dim layer are added to it.
  *  - `PanelBlurView.draw(Canvas)`: draws the blurred background (bitmap background, or the BlurTextureView child) and then
  *    the blur colour. The dim is drawn right after it, so only the background is dimmed and never the tiles or notifications.
- *  - `android.view.View.setTranslationY` / `setAlpha`: declared on the base view, so they have to be hooked there (hooking the
- *    shade subclasses attaches nothing). Only the top-level shade containers are touched, and only while the shade is closing.
  *
  * Dim: drawn on the shade's PanelBlurView when it is the one on screen, otherwise by [ShadeEdgeView.Layer.DIM] placed above
  * `scrim_behind`. The two never stack: the overlay layer stays quiet while the blur view has drawn its dim in the last
  * [PANEL_DIM_HOLD_MS] ms.
  *
- * Divider: [ShadeEdgeView.Layer.EDGE] is the top-most child. Its lower edge follows the expansion (wipe in on open, wipe out
- * on close). The band itself is transparent; only a hairline marks where it cuts the content.
- *
- * Close: the shade containers are moved up by exactly as much as the divider moved, so notifications and quick tiles read as
- * being scrolled up by the divider instead of popping away. Their alpha is floored at the expansion, so they fade out with
- * the divider and end at the value the stock collapse wanted: nothing is left parked or resurrected after the close.
+ * Divider: [ShadeEdgeView.Layer.EDGE] is the top-most child. Its lower edge follows the expansion (wipe in on open, wipe out on
+ * close) and is a live liquid-glass lip, with a plain gradient when live glass is not available.
  */
 object ShadeEdgeGlass {
 
@@ -62,13 +56,12 @@ object ShadeEdgeGlass {
     private const val QS_CONTAINER_NAME = "QSContainer"
     private const val QS_TILE_NAME = "QSTile"
     private const val BLUR_NAME = "PanelBlurView"
-
     private const val REST_GAP_DP = 4f
-    /** The shade counts as fully open from here, so a settling fraction of 0.998 never leaves the content clipped. */
-    private const val OPEN_PROGRESS = 0.995f
-    /** ...and as shut from here, so a settling fraction of 0.001 never leaves the content clipped either. */
-    private const val CLOSED_PROGRESS = 0.002f
+    /** Progress at which the shade counts as fully open: the rest position is measured only there. */
+    private const val OPEN_PROGRESS = 0.999f
     private const val HIDDEN_KEY = -1L
+    /** A translation this close to a full view height is the stock way of parking a panel off screen; it is left alone. */
+    private const val HIDE_SHARE = 0.95f
 
     private const val SHADE_WINDOW = "${SystemUiModule.PACKAGE}.shade.NotificationShadeWindowView"
     private const val SHADE_WINDOW_SUFFIX = "NotificationShadeWindowView"
@@ -86,26 +79,13 @@ object ShadeEdgeGlass {
     private val wipeRadii = FloatArray(8)
     private val clipped = WeakHashMap<View, Long>()
     private val outlineBackups = WeakHashMap<View, OutlineBackup>()
-    private val backdropPaint = Paint(Paint.FILTER_BITMAP_FLAG)
-    private val backdropDst = RectF()
 
-    /** Top-level shade containers that the current close has moved, so they can be put back when it ends. */
-    private val movedRoots = WeakHashMap<View, Boolean>()
+    /** Roots (direct children of the shade window) that held content when the current close started. */
+    private val closingRoots = Collections.newSetFromMap(WeakHashMap<View, Boolean>())
 
-    /** Alpha the stock asked for while the close was flooring it, restored when the close ends. */
-    private val requestedAlpha = WeakHashMap<View, Float>()
-
-    /** True while the shade is being swiped shut. */
+    /** True while the shade is being swiped shut, so the stock collapse cannot hide the content before the wipe. */
     @Volatile
     private var closing = false
-
-    /** Wipe edge (window pixels) at the moment the current close started; 0 while no close is running. */
-    @Volatile
-    private var closeEdge = 0f
-
-    /** How far the shade containers are moved up for the current close. */
-    @Volatile
-    private var contentShift = 0f
 
     /** Expansion of the notification centre or control centre, 0 = closed, 1 = fully open. */
     @Volatile
@@ -166,35 +146,32 @@ object ShadeEdgeGlass {
             result
         }
 
+        // Stock open/close motion of the shade content is held at rest while the wipe runs, so opening and closing are the
+        // wipe alone: nothing slides, fades in or pops back below the divider. The setters are declared on android.view.View
+        // and inherited by the shade classes, so they have to be hooked there and filtered by class; hooking the shade
+        // subclasses directly attaches nothing. A panel the stock code parks off screen keeps its alpha 0 (see below), so
+        // holding the translation cannot resurrect it.
         val viewClass = HookEnv.findClass("android.view.View")
-        // Close only: the shade containers travel up with the divider, so the close is a scroll and not a pop. The stock
-        // translation is replaced (not added to) so the containers cannot both slide and be moved, and the containers are
-        // put back at 0 as soon as the shade is shut again, so no stale offset is left for the next open.
         hooks += viewClass.hookAll("setTranslationY") { chain ->
             val view = chain.thisObject as? View
             val value = chain.args.getOrNull(0) as? Float
-            if (view == null || value == null) return@hookAll chain.proceed()
-            val shift = contentShift
-            if (closing && shift != 0f && isShadeRoot(view)) {
-                chain.proceedWithArgs { args -> args[0] = shift }
-            } else {
-                chain.proceed()
-            }
+            val held = view != null && value != null &&
+                (closingContent(view) && view.alpha > 0f ||
+                    abs(value) < view.height * HIDE_SHARE && holdMotion(view))
+            if (held) chain.proceedWithArgs { args -> args[0] = 0f } else chain.proceed()
         }
-        // Close only, and only for a view that is being faded out: the alpha is floored at the expansion so the content is
-        // faded by the divider instead of vanishing under it. Views the shade keeps at alpha 0 (the collapsed children of
-        // a notification group, the panel that is not on screen) are left at 0, and the value ends where the stock wanted
-        // it, so nothing is resurrected after the close.
         hooks += viewClass.hookAll("setAlpha") { chain ->
             val view = chain.thisObject as? View
             val value = chain.args.getOrNull(0) as? Float
             if (view == null || value == null) return@hookAll chain.proceed()
-            if (!closing || !isContent(view.javaClass)) return@hookAll chain.proceed()
-            requestedAlpha[view] = value
-            if (value <= 0f || value >= 1f) return@hookAll chain.proceed()
-            val floor = progress
-            if (floor <= value) return@hookAll chain.proceed()
-            chain.proceedWithArgs { args -> args[0] = floor }
+            // Alpha 0 is also the stock way of hiding the other panel (notification centre vs control centre), so it is
+            // kept as it comes. The one exception is the panel that was on screen when the close began: the stock collapse
+            // drops its alpha to 0 at once, which used to make the content vanish instead of being wiped by the divider.
+            // Forced only while the view is still visible: a panel that was already parked at alpha 0 stays hidden, so the
+            // notification centre and the control centre cannot both come back during a close.
+            if (closingContent(view) && view.alpha > 0f) return@hookAll chain.proceedWithArgs { args -> args[0] = 1f }
+            if (value <= 0f || !holdMotion(view)) chain.proceed()
+            else chain.proceedWithArgs { args -> args[0] = 1f }
         }
 
         return hooks
@@ -204,7 +181,7 @@ object ShadeEdgeGlass {
         mainHandler.post { push() }
     }
 
-    /** True while the divider wipe runs (feature on and the expansion known). */
+    /** Bottom of the revealed region, in the view's own pixels. The whole view when the wipe is off. */
     internal fun wipeActive(): Boolean = GlassConfig.shadeEdgeActive && expansionSeen
 
     /** Bottom of the revealed region: progress times the rest position (the lowest notification row), or the full height. */
@@ -224,81 +201,36 @@ object ShadeEdgeGlass {
         progress = value
         expansionSeen = true
         trackClosing(previous, value)
-        syncBackdrop()
         if (Looper.myLooper() == Looper.getMainLooper()) push() else mainHandler.post { push() }
     }
 
-    // A close starts at the first step down from (near) fully open and ends when the shade is shut again. The edge is
-    // remembered there, so the containers move up by exactly the distance the divider travels.
+    // A close starts at the first step down from fully open, and ends when the shade is shut again. The content roots that
+    // were on screen at that moment are the ones the wipe has to keep visible until the divider has eaten them.
     private fun trackClosing(previous: Float, value: Float) {
-        if (value >= OPEN_PROGRESS || value <= CLOSED_PROGRESS) {
-            finishClose()
+        if (value >= OPEN_PROGRESS || value <= 0f) {
+            closing = false
+            closingRoots.clear()
             return
         }
         if (value >= previous || closing) return
-        val window = windows.keys.firstOrNull { it.isAttachedToWindow } ?: return
         closing = true
-        closeEdge = wipeEdge(window.height)
-        contentShift = 0f
-        noteOnce("close-start", "close follows the divider from ${closeEdge.roundToInt()} px")
+        snapshotRoots()
     }
 
-    private fun finishClose() {
-        if (!closing) return
-        closing = false
-        closeEdge = 0f
-        contentShift = 0f
-        // The stock owns these containers again: put them back where the closed shade expects them.
-        movedRoots.keys.toList().forEach { view ->
-            Guard.run("ShadeEdgeGlass.closeReset", Unit) { view.translationY = 0f }
+    private fun snapshotRoots() {
+        closingRoots.clear()
+        windows.keys.toList().forEach { window ->
+            for (index in 0 until window.childCount) {
+                val child = window.getChildAt(index)
+                if (child is ShadeEdgeView || !child.isShown || child.alpha < 0.5f) continue
+                closingRoots.add(child)
+            }
         }
-        movedRoots.clear()
-        // The floored alpha is handed back to what the stock asked for, so a shade that is opened again paints its
-        // notifications at the value the stock expects instead of at the last wipe step.
-        requestedAlpha.entries.toList().forEach { (view, value) ->
-            if (view.alpha != value) Guard.run("ShadeEdgeGlass.alphaReset", Unit) { view.alpha = value }
-        }
-        requestedAlpha.clear()
-    }
-
-    // The screen behind the shade is captured only while the wipe runs, so the divider can reveal a sharp background
-    // below itself while the stock window blur stays on above it.
-    private fun syncBackdrop() {
-        val window = windows.keys.firstOrNull { it.isAttachedToWindow } ?: return
-        if (wipeActive() && progress > CLOSED_PROGRESS && progress < OPEN_PROGRESS) {
-            ShadeBackdrop.start(window)
-        } else {
-            ShadeBackdrop.stop()
-        }
-    }
-
-    internal fun onBackdropFrame() {
-        windows.values.toList().forEach { views -> views.forEach { it.invalidate() } }
-    }
-
-    // Paints the untouched screen capture below the wipe edge, so the area the divider has not reached yet is not blurred.
-    internal fun drawBackdropBelow(view: View, canvas: Canvas, edge: Float): Boolean {
-        if (edge >= view.height) return false
-        val frame = ShadeBackdrop.frame ?: return false
-        val bitmap = frame.bitmap
-        if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return false
-        val loc = IntArray(2)
-        view.getLocationOnScreen(loc)
-        backdropDst.set(frame.screenRect)
-        backdropDst.offset(-loc[0].toFloat(), -loc[1].toFloat())
-        canvas.save()
-        try {
-            canvas.clipRect(0f, edge, view.width.toFloat(), view.height.toFloat())
-            canvas.drawBitmap(bitmap, null, backdropDst, backdropPaint)
-        } finally {
-            canvas.restore()
-        }
-        return true
+        noteOnce("closing", "close wipe holds ${closingRoots.size} shade layer(s)")
     }
 
     private fun push() {
-        if (!wipeActive()) finishClose()
-        val clip = wipeActive() && progress > CLOSED_PROGRESS && progress < OPEN_PROGRESS
+        val clip = wipeActive() && progress > 0f && progress < 1f
         windows.keys.toList().forEach { window ->
             val measured = measureRest(window)
             // The rest position is only read while the shade is open. Measuring it during a close would follow the rows as
@@ -308,17 +240,7 @@ object ShadeEdgeGlass {
                 rest > 0f -> rest
                 else -> measured
             }
-            val edge = wipeEdge(window.height)
-            if (closing && closeEdge > 0f) {
-                contentShift = edge - closeEdge
-                for (index in 0 until window.childCount) {
-                    val child = window.getChildAt(index)
-                    if (!isContent(child.javaClass) || child is ShadeEdgeView) continue
-                    movedRoots[child] = true
-                    child.translationY = contentShift
-                }
-            }
-            syncContent(window, if (clip) edge else Float.NaN)
+            syncContent(window, if (clip) wipeEdge(window.height) else Float.NaN)
         }
         if (clip || clipped.isNotEmpty()) {
             blurViews.keys.toList().forEach { blur ->
@@ -338,8 +260,8 @@ object ShadeEdgeGlass {
     }
 
     // Every layer of the shade window is clipped at the divider edge while the wipe runs (notifications, the quick tile
-    // panels and their category labels, the scrims), so the content is cut by the same line the blur ends at and neither
-    // the open nor the close can reveal an un-wiped row below it. The overlay layers draw their own shape and are skipped.
+    // panels and their category labels, the scrims), so the content is cut by the same line the blur ends at and the close
+    // cannot reveal an un-wiped row below it. The overlay layers draw their own shape and are skipped.
     private fun syncContent(window: ViewGroup, edge: Float) {
         for (index in 0 until window.childCount) {
             val child = window.getChildAt(index)
@@ -427,10 +349,25 @@ object ShadeEdgeGlass {
         }
     }
 
-    // True for a direct child of the shade window, i.e. a container the whole panel rides on.
-    private fun isShadeRoot(view: View): Boolean {
-        val parent: ViewParent? = view.parent
-        return parent is ViewGroup && windows.containsKey(parent)
+    // True for the content of the panel that was on screen when the close started, so its alpha and translation stay where
+    // the wipe can reveal it.
+    private fun closingContent(view: View): Boolean {
+        if (!closing || closingRoots.isEmpty() || progress <= 0f) return false
+        if (!isContent(view.javaClass) && !view.javaClass.name.contains(BLUR_NAME)) return false
+        var current: View? = view
+        while (current != null) {
+            if (closingRoots.contains(current)) return true
+            current = current.parent as? View
+        }
+        return false
+    }
+
+    // True while the shade moves and the wipe is on, for the views whose stock motion must not play (the notification list,
+    // the quick tiles, their containers, the rows inside the list and the blur view of this window).
+    private fun holdMotion(view: View): Boolean {
+        if (progress <= 0f || progress >= 1f || !wipeActive()) return false
+        if (view.javaClass.name.contains(BLUR_NAME)) return isShadePanel(view)
+        return isContent(view.javaClass)
     }
 
     // Matched through the superclass chain because XOS subclasses the stock classes (TrNotificationStackScrollLayout and
