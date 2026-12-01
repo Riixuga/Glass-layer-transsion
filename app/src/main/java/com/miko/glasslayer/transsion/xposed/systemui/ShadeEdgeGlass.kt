@@ -302,12 +302,21 @@ object ShadeEdgeGlass {
             finishClose()
             return
         }
+        if (value > previous && closing) {
+            // Opening again from the middle of a close: the wipe takes over from the content that stayed on screen.
+            finishClose()
+            return
+        }
         if (value >= previous || closing) return
         val window = windows.keys.firstOrNull { it.isAttachedToWindow } ?: return
         closing = true
         trace("close started at progress $progress")
         noteOnce("close-start", "close follows the divider from ${wipeEdge(window.height).roundToInt()} px")
     }
+
+    /** True while the shade is closing: the content, the blur and the backdrop stay as they are, and the shade just goes. */
+    internal val closingNow: Boolean
+        get() = closing
 
     private fun finishClose() {
         if (!closing) return
@@ -330,7 +339,7 @@ object ShadeEdgeGlass {
     // below itself while the stock window blur stays on above it.
     private fun syncBackdrop() {
         val window = windows.keys.firstOrNull { it.isAttachedToWindow } ?: return
-        if (wipeActive() && progress > CLOSED_PROGRESS && progress < OPEN_PROGRESS) {
+        if (wipeActive() && !closing && progress > CLOSED_PROGRESS && progress < OPEN_PROGRESS) {
             ShadeBackdrop.start(window)
         } else {
             ShadeBackdrop.stop()
@@ -405,7 +414,7 @@ object ShadeEdgeGlass {
 
     private fun push() {
         if (!wipeActive()) finishClose()
-        val clip = wipeActive() && progress > CLOSED_PROGRESS && progress < OPEN_PROGRESS
+        val clip = wipeActive() && !closing && progress > CLOSED_PROGRESS && progress < OPEN_PROGRESS
         windows.keys.toList().forEach { window ->
             val measured = measureRest(window)
             // The rest position is only read while the shade is open. Measuring it during a close would follow the rows as
@@ -619,7 +628,7 @@ object ShadeEdgeGlass {
 
     // Null when the blur is not moving (fully open, not the shade panel, or the feature is off): it draws as stock.
     private fun panelWipeEdge(view: View): Float? {
-        if (!wipeActive() || !shadeOpen || !isShadePanel(view)) return null
+        if (!wipeActive() || !shadeOpen || !isShadePanel(view) || closing) return null
         blurViews[view] = true
         val edge = dividerBottom(view.height, view.resources.displayMetrics.density)
         return if (edge >= view.height) null else edge
@@ -630,7 +639,7 @@ object ShadeEdgeGlass {
         val amount = GlassConfig.shadeDim
         if (amount <= 0f) return
         blurViews[view] = true
-        val edge = dividerBottom(view.height, view.resources.displayMetrics.density)
+        val edge = if (closing) view.height.toFloat() else dividerBottom(view.height, view.resources.displayMetrics.density)
         if (edge <= 0f) return
         panelDimAt = SystemClock.uptimeMillis()
         canvas.save()
