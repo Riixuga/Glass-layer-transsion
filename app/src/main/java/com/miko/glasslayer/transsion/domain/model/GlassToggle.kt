@@ -7,7 +7,6 @@ enum class GlassToggle {
     BRIGHTNESS,
     MEDIA,
     SHADE_BACKGROUND,
-    SHADE_EDGE,
     NOTIFICATIONS,
     HEADS_UP,
     LOCKSCREEN_NOTIFICATIONS,
