@@ -31,13 +31,19 @@ import kotlin.math.min
 object LauncherGlass {
 
     private const val DOCK_HELPER = "com.android.launcher3.TrHotseatBackgroundHelper"
+    private const val DOCK_HELPER_ALT = "com.transsion.launcher3.TrHotseatBackgroundHelper"
     private const val HOTSEAT = "com.android.launcher3.TrHotseat"
+    private const val HOTSEAT_ALT = "com.transsion.launcher3.TrHotseat"
     private const val FOLDER = "com.android.launcher3.folder.Folder"
     private const val FOLDER_ICON = "com.android.launcher3.folder.FolderIcon"
     private const val FOLDER_ICON_XOS = "com.android.launcher3.folder.TrFolderIcon"
+    private const val FOLDER_ICON_XOS_ALT = "com.transsion.launcher3.folder.TrFolderIcon"
     private const val OVERLAY_LAYOUT = "com.transsion.launcher3.widgets.view.SmoothRoundWidgetLayout"
+    private const val OVERLAY_LAYOUT_ALT = "com.android.launcher3.widgets.view.SmoothRoundWidgetLayout"
     private const val PREVIEW_BG = "com.android.launcher3.folder.PreviewBackground"
+    private const val PREVIEW_BG_ALT = "com.transsion.launcher3.folder.PreviewBackground"
     private const val BLUR_HELPER = "com.transsion.launcher3.gaussian.TrUnionGaussianBlurHelper"
+    private const val BLUR_HELPER_ALT = "com.android.launcher3.gaussian.TrUnionGaussianBlurHelper"
     private const val SURFACE = PrefKeys.NOTIFICATIONS
     private const val CORNER_DP = 26f
 
@@ -61,7 +67,7 @@ object LauncherGlass {
 
     // --- overlay (SmoothRoundWidgetLayout.draw) ---
     private fun installOverlay(): Int {
-        val type = HookEnv.findClass(OVERLAY_LAYOUT) ?: return 0
+        val type = HookEnv.findClass(OVERLAY_LAYOUT, OVERLAY_LAYOUT_ALT) ?: return 0
         val draw = type.findMethod("draw") { it.parameterTypes.size == 1 } ?: return 0
         return if (draw.intercept { overlayDraw(it) } != null) 1 else 0
     }
@@ -114,7 +120,7 @@ object LauncherGlass {
 
     // --- hotseat onDraw (records overlay) ---
     private fun installHotseat(): Int {
-        val hotseat = HookEnv.findClass(HOTSEAT) ?: return 0
+        val hotseat = HookEnv.findClass(HOTSEAT, HOTSEAT_ALT) ?: return 0
         val draw = hotseat.findMethod("onDraw") ?: return 0
         return if (draw.intercept { chain ->
                 val result = chain.proceed()
@@ -137,7 +143,7 @@ object LauncherGlass {
 
     // --- dock helper (TrHotseatBackgroundHelper.drawRoundRect) ---
     private fun installDock(): Int {
-        val helper = HookEnv.findClass(DOCK_HELPER) ?: return 0
+        val helper = HookEnv.findClass(DOCK_HELPER, DOCK_HELPER_ALT) ?: return 0
         val draw = helper.findMethod("drawRoundRect") { it.parameterTypes.size >= 3 } ?: return 0
         return if (draw.intercept { dock(it) } != null) 1 else 0
     }
@@ -189,7 +195,7 @@ object LauncherGlass {
     // --- folder icon drawBackground (both base and XOS) ---
     private fun installFolderIcon(): Int {
         var hooks = 0
-        listOf(FOLDER_ICON, FOLDER_ICON_XOS).forEach { name ->
+        listOf(FOLDER_ICON, FOLDER_ICON_XOS, FOLDER_ICON_XOS_ALT).forEach { name ->
             val type = HookEnv.findClass(name) ?: return@forEach
             val draw = type.findMethod("drawBackground") { it.parameterTypes.size == 1 } ?: return@forEach
             if (draw.intercept { folderIconDraw(it) } != null) hooks++
@@ -226,7 +232,7 @@ object LauncherGlass {
 
     // --- union blur disable ---
     private fun installUnionBlur(): Int {
-        val type = HookEnv.findClass(FOLDER_ICON_XOS) ?: return 0
+        val type = HookEnv.findClass(FOLDER_ICON_XOS, FOLDER_ICON_XOS_ALT) ?: return 0
         val union = type.findMethod("isUnionEnable") ?: return 0
         return if (union.intercept { chain ->
                 val view = chain.thisObject as? View
@@ -249,7 +255,7 @@ object LauncherGlass {
         } ?: return 0
         return if (attached.intercept { chain ->
                 val view = chain.thisObject as? View
-                if (view != null && view.javaClass.name == FOLDER) attachFolder(view)
+                if (view != null && view.javaClass.simpleName == "Folder") attachFolder(view)
                 chain.proceed()
             } != null
         ) 1 else 0
@@ -258,7 +264,7 @@ object LauncherGlass {
     // --- dispatchDraw edge pass: dock ---
     private fun installDispatchDrawDock(): Int {
         var hooks = 0
-        listOf(OVERLAY_LAYOUT).forEach { name ->
+        listOf(OVERLAY_LAYOUT, OVERLAY_LAYOUT_ALT).forEach { name ->
             val type = HookEnv.findClass(name) ?: return@forEach
             hooks += type.hookAllBefore("dispatchDraw") { chain ->
                 val view = chain.thisObject as? View ?: return@hookAllBefore
@@ -279,7 +285,7 @@ object LauncherGlass {
     // --- dispatchDraw edge pass: folder ---
     private fun installDispatchDrawFolder(): Int {
         var hooks = 0
-        listOf(FOLDER_ICON, FOLDER_ICON_XOS).forEach { name ->
+        listOf(FOLDER_ICON, FOLDER_ICON_XOS, FOLDER_ICON_XOS_ALT).forEach { name ->
             val type = HookEnv.findClass(name) ?: return@forEach
             hooks += type.hookAllBefore("dispatchDraw") { chain ->
                 val view = chain.thisObject as? View ?: return@hookAllBefore
@@ -399,7 +405,7 @@ object LauncherGlass {
                 clazz = clazz.superclass
             }
         }
-        val known = HookEnv.findClass(PREVIEW_BG, "com.transsion.launcher3.folder.PreviewBackground")
+        val known = HookEnv.findClass(PREVIEW_BG, PREVIEW_BG_ALT, "com.transsion.launcher3.folder.PreviewBackground")
         if (known != null) {
             candidates.forEach { target ->
                 if (target == null || !known.isInstance(target)) return@forEach
@@ -418,7 +424,7 @@ object LauncherGlass {
     private fun disableStockBlur(view: View) {
         if (!stockBlurOff.add(view)) return
         Guard.run(TAG_BLUR, Unit) {
-            val helper = HookEnv.findClass(BLUR_HELPER) ?: return@run
+            val helper = HookEnv.findClass(BLUR_HELPER, BLUR_HELPER_ALT) ?: return@run
             try { helper.callStatic("disableCrossWindowBlur", view) } catch (_: Throwable) {}
             try { helper.callStatic("disableUnionBlur", view) } catch (_: Throwable) {}
             try { helper.callStatic("clearUnionRenderEffect", view) } catch (_: Throwable) {}
