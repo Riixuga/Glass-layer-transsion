@@ -7,6 +7,7 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.os.SystemClock
 import android.view.View
+import android.view.ViewGroup
 import com.miko.glasslayer.transsion.data.source.PrefKeys
 import com.miko.glasslayer.transsion.xposed.glass.BackdropCapture
 import com.miko.glasslayer.transsion.xposed.glass.ComposeLiquidGlass
@@ -27,20 +28,6 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.min
 
 // Glass for the parts of the launcher that live outside SystemUI.
-//
-// The XOS launcher paints its own backdrops inside the draw call of the view that owns them, so hiding a
-// background drawable is not enough: the stock shape is painted on the same canvas afterwards and covers the
-// glass again. The hook positions below come from the launcher-glass module that was written against this
-// ROM by hand, and they work because the stock paint is skipped for the frame instead of being dimmed:
-//
-//  - Dock: TrHotseat.onDraw calls TrHotseatBackgroundHelper.drawRoundRect (two Paints), and the pill the user
-//    actually sees is a second layer, mHotseatBgOverlay (a SmoothRoundWidgetLayout) added under the hotseat.
-//    That overlay fills its whole canvas with getColor(mDefaultBgColor) inside its draw, so the glass is drawn
-//    from the overlay's own draw hook and the stock draw is skipped for that frame.
-//  - Folder icon: FolderIcon.drawBackground draws the PreviewBackground shape. The glass is drawn there and the
-//    stock shape is skipped, so the folder tile shows blur instead of the flat preview background.
-//  - TrUnionGaussianBlurHelper is asked to switch the launcher's own cross-window blur and render effect off for
-//    those views, otherwise the stock blur sits behind the glass and reads as a grey panel.
 object LauncherGlass {
 
     private const val DOCK_HELPER = "com.android.launcher3.TrHotseatBackgroundHelper"
@@ -65,11 +52,14 @@ object LauncherGlass {
     private val fallbackRim = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val fallbackRect = RectF()
 
+    // Recorded dock geometry for the edge pass (dispatchDraw).
+    private val dockRect = WeakHashMap<View, RectF>()
+    private val dockRadius = WeakHashMap<View, Float>()
+
     fun install(): Int = installOverlay() + installHotseat() + installDock() + installFolderIcon() +
         installUnionBlur() + installFolder() + installDispatchDrawDock() + installDispatchDrawFolder()
 
-    // The dock pill surface. Its draw paints the stock fill first, so the glass is drawn here and the stock
-    // frame is skipped entirely; the overlay only holds that fill, the icons are drawn by the hotseat.
+    // --- overlay (SmoothRoundWidgetLayout.draw) ---
     private fun installOverlay(): Int {
         val type = HookEnv.findClass(OVERLAY_LAYOUT) ?: return 0
         val draw = type.findMethod("draw") { it.parameterTypes.size == 1 } ?: return 0
@@ -78,10 +68,10 @@ object LauncherGlass {
 
     private fun overlayDraw(chain: Chain): Any? {
         val view = chain.thisObject as? View ?: return chain.proceed()
-        // View.draw is inherited, so this hook also runs for every other view in the process.
         if (!view.javaClass.name.contains("SmoothRoundWidgetLayout")) return chain.proceed()
         val canvas = chain.args.firstOrNull() as? Canvas ?: return chain.proceed()
-        if (!GlassConfig.glassAvailable || !(view in overlayViews || underHotseat(view))) return chain.proceed()
+        if (!GlassConfig.glassAvailable) return chain.proceed()
+        if (!(view in overlayViews || underHotseat(view))) return chain.proceed()
         val width = view.width
         val height = view.height
         if (width < 8 || height < 8) return chain.proceed()
@@ -91,43 +81,48 @@ object LauncherGlass {
         if (!drawn) {
             drawFallback(view, canvas, rect, radius)
             note("dock: live backdrop unavailable, dark fallback drawn")
-            return null
+        } else {
+            disableStockBlur(view)
+            glassDrawn[view] = SystemClock.uptimeMillis()
+            note("dock: glass drawn on the hotseat overlay")
         }
-        disableStockBlur(view)
-        glassDrawn[view] = SystemClock.uptimeMillis()
-        note("dock: glass drawn on the hotseat overlay")
-        // The stock fill is the only thing this view paints; skipping the frame leaves the glass visible.
+        // stock fill skipped
         return null
     }
 
     private fun underHotseat(view: View): Boolean {
-        var parent = view.parent
+        // direct parent: walk its superclass chain for Hotseat (ROM's own check)
+        val parent = view.parent
+        if (parent is View) {
+            var clazz: Class<*>? = parent.javaClass
+            while (clazz != null) {
+                if (clazz.name.contains("Hotseat")) return true
+                clazz = clazz.superclass
+            }
+        }
+        // fallback: walk parent chain
+        var p: Any? = view.parent
         var depth = 0
-        while (parent is View && depth < 4) {
-            val name = parent.javaClass.name
+        while (p is View && depth < 6) {
+            val name = p.javaClass.name
             if (name.contains("Hotseat")) return true
-            parent = parent.parent
+            p = p.parent
             depth++
         }
         return false
     }
 
-    // The overlay is created lazily by the hotseat, so it is only watched once a hotseat has drawn. Its type is
-    // enough for the draw hook above; this only reports which dock path the build uses and keeps the helper from
-    // painting the pill a second time underneath the glass.
+    // --- hotseat onDraw (records overlay) ---
     private fun installHotseat(): Int {
         val hotseat = HookEnv.findClass(HOTSEAT) ?: return 0
         val draw = hotseat.findMethod("onDraw") ?: return 0
         return if (draw.intercept { chain ->
                 val result = chain.proceed()
                 val view = chain.thisObject as? View
-                // onDraw may resolve to View.onDraw, so only hotseat views are inspected.
                 if (view != null && view.javaClass.name.contains("Hotseat")) Guard.run(TAG_OVERLAY, Unit) {
                     val overlay = view.field("mHotseatBgOverlay") as? View
                     if (overlay != null) {
                         overlayOwners.add(view)
-                        // The overlay sits under the hotseat in z-order but is not its child, so it is
-                        // remembered here and matched by identity in overlayDraw.
                         overlayViews.add(overlay)
                     }
                     note(
@@ -140,12 +135,11 @@ object LauncherGlass {
             } != null) 1 else 0
     }
 
-    // Fallback for builds without the overlay: the helper paints the pill with two Paints, so both are cleared
-    // for the call and the glass is drawn over the helper's own rect.
+    // --- dock helper (TrHotseatBackgroundHelper.drawRoundRect) ---
     private fun installDock(): Int {
         val helper = HookEnv.findClass(DOCK_HELPER) ?: return 0
-        val draw = helper.findMethod("drawRoundRect") ?: return 0
-        return if (draw.intercept { chain -> dock(chain) } != null) 1 else 0
+        val draw = helper.findMethod("drawRoundRect") { it.parameterTypes.size >= 3 } ?: return 0
+        return if (draw.intercept { dock(it) } != null) 1 else 0
     }
 
     private fun dock(chain: Chain): Any? {
@@ -158,37 +152,49 @@ object LauncherGlass {
         if (canvas == null || hotseat == null || rect == null || rect.isEmpty || !GlassConfig.glassAvailable) {
             return chain.proceed()
         }
+        // record geometry
+        dockRect[hotseat] = RectF(rect)
+        val half = min(rect.width(), rect.height()) / 2f
+        val radius = ((helper.call("getThirdRadius") as? Int)?.toFloat() ?: (helper.field("cornerDp") as? Number)?.toFloat() ?: half)
+            .takeIf { it > 0f }?.coerceAtMost(half) ?: half
+        dockRadius[hotseat] = radius
+
+        if (hotseat in overlayOwners) {
+            // overlay draws the pill; skip stock here
+            fill?.color = Color.TRANSPARENT
+            border?.color = Color.TRANSPARENT
+            return null
+        }
         val fillColor = fill?.color
         val borderColor = border?.color
         fill?.color = Color.TRANSPARENT
         border?.color = Color.TRANSPARENT
         try {
-            if (hotseat in overlayOwners) {
-                // The overlay above this canvas draws the pill with the glass, so nothing is painted here.
-                return chain.proceed()
+            val drawn = drawGlass(hotseat, canvas, RectF(rect), radius, TAG_DOCK)
+            if (!drawn) {
+                drawFallback(hotseat, canvas, RectF(rect), radius)
+                note("dock: live backdrop unavailable, dark fallback drawn")
+            } else {
+                disableStockBlur(hotseat)
+                glassDrawn[hotseat] = SystemClock.uptimeMillis()
+                note("dock: glass drawn")
             }
-            val result = chain.proceed()
-            val half = min(rect.width(), rect.height()) / 2f
-            val radius = ((helper.call("getThirdRadius") as? Int)?.toFloat() ?: half)
-                .takeIf { it > 0f }
-                ?.coerceAtMost(half)
-                ?: half
-            val drawn = drawGlass(hotseat, canvas, rect, radius, TAG_DOCK)
-            if (drawn) glassDrawn[hotseat] = SystemClock.uptimeMillis()
-            note(if (drawn) "dock: glass drawn" else "dock: waiting for the backdrop")
-            return result
+            return null
         } finally {
             if (fill != null && fillColor != null) fill.color = fillColor
             if (border != null && borderColor != null) border.color = borderColor
         }
     }
 
-    // FolderIcon.drawBackground is where the folder tile paints its shape. Drawing the glass first and skipping
-    // the stock shape is what makes the tile show the blur instead of the flat preview background.
+    // --- folder icon drawBackground (both base and XOS) ---
     private fun installFolderIcon(): Int {
-        val type = HookEnv.findClass(FOLDER_ICON, FOLDER_ICON_XOS) ?: return 0
-        val draw = type.findMethod("drawBackground") { it.parameterTypes.size == 1 } ?: return 0
-        return if (draw.intercept { folderIconDraw(it) } != null) 1 else 0
+        var hooks = 0
+        listOf(FOLDER_ICON, FOLDER_ICON_XOS).forEach { name ->
+            val type = HookEnv.findClass(name) ?: return@forEach
+            val draw = type.findMethod("drawBackground") { it.parameterTypes.size == 1 } ?: return@forEach
+            if (draw.intercept { folderIconDraw(it) } != null) hooks++
+        }
+        return hooks
     }
 
     private fun folderIconDraw(chain: Chain): Any? {
@@ -196,51 +202,29 @@ object LauncherGlass {
         val canvas = chain.args.firstOrNull() as? Canvas ?: return chain.proceed()
         if (!GlassConfig.glassAvailable) return chain.proceed()
         val rect = tileBounds(view) ?: return chain.proceed()
-        val radius = cornerRadius(view, rect)
+        val radius = folderRadius(view, rect)
         val clip = folderClipPath(view)
         val saved = if (clip != null) canvas.save() else 0
         if (clip != null) canvas.clipPath(clip)
         val drawn = drawGlass(view, canvas, rect, radius, TAG_FOLDER)
         if (clip != null) canvas.restoreToCount(saved)
-        if (!drawn) return chain.proceed()
-        disableStockBlur(view)
-        glassDrawn[view] = SystemClock.uptimeMillis()
-        note("folder: glass drawn on the folder tile")
+        if (!drawn) {
+            // fallback
+            val s2 = if (clip != null) canvas.save() else 0
+            if (clip != null) canvas.clipPath(clip)
+            drawFallback(view, canvas, rect, radius)
+            if (clip != null) canvas.restoreToCount(s2)
+            note("folder: live backdrop unavailable, dark fallback drawn")
+        } else {
+            disableStockBlur(view)
+            glassDrawn[view] = SystemClock.uptimeMillis()
+            note("folder: glass drawn on the folder tile")
+        }
+        // stock shape skipped
         return null
     }
 
-    // The preview background knows the tile it paints; fall back to the whole view when it does not.
-    private fun tileBounds(view: View): RectF? {
-        val width = view.width
-        val height = view.height
-        if (width < 4 || height < 4) return null
-        tileRect.set(0, 0, width, height)
-        val background = view.field("mBackground")
-        if (background != null) {
-            try {
-                tileRect.setEmpty()
-                background.javaClass.findMethod("getBounds")?.invoke(background, tileRect)
-            } catch (_: Throwable) {
-                tileRect.setEmpty()
-            }
-            if (tileRect.width() < 4 || tileRect.height() < 4) tileRect.set(0, 0, width, height)
-        }
-        return RectF(tileRect)
-    }
-
-    // XOS's own union blur is a RenderEffect behind the folder icon and the dock; it is not drawn by the view,
-    // so it has to be switched off explicitly for the views the glass replaces.
-    private fun disableStockBlur(view: View) {
-        if (!stockBlurOff.add(view)) return
-        Guard.run(TAG_BLUR, Unit) {
-            val helper = HookEnv.findClass(BLUR_HELPER) ?: return@run
-            helper.callStatic("disableCrossWindowBlur", view)
-            helper.callStatic("disableUnionBlur", view)
-            helper.callStatic("clearUnionRenderEffect", view)
-            note("dock: stock blur switched off")
-        }
-    }
-
+    // --- union blur disable ---
     private fun installUnionBlur(): Int {
         val type = HookEnv.findClass(FOLDER_ICON_XOS) ?: return 0
         val union = type.findMethod("isUnionEnable") ?: return 0
@@ -256,6 +240,7 @@ object LauncherGlass {
         ) 1 else 0
     }
 
+    // --- folder attach underlay ---
     private fun installFolder(): Int {
         val attached = try {
             View::class.java.getDeclaredMethod("onAttachedToWindow").apply { isAccessible = true }
@@ -270,8 +255,7 @@ object LauncherGlass {
         ) 1 else 0
     }
 
-    // XOS paints some of its shapes during dispatchDraw, so the glass is also drawn there when the
-    // primary draw hook did not already cover this frame.
+    // --- dispatchDraw edge pass: dock ---
     private fun installDispatchDrawDock(): Int {
         var hooks = 0
         listOf(OVERLAY_LAYOUT).forEach { name ->
@@ -292,6 +276,7 @@ object LauncherGlass {
         return hooks
     }
 
+    // --- dispatchDraw edge pass: folder ---
     private fun installDispatchDrawFolder(): Int {
         var hooks = 0
         listOf(FOLDER_ICON, FOLDER_ICON_XOS).forEach { name ->
@@ -302,7 +287,7 @@ object LauncherGlass {
                 if (!GlassConfig.glassAvailable) return@hookAllBefore
                 if (SystemClock.uptimeMillis() - (glassDrawn[view] ?: 0L) < 50L) return@hookAllBefore
                 val rect = tileBounds(view) ?: return@hookAllBefore
-                val radius = cornerRadius(view, rect)
+                val radius = folderRadius(view, rect)
                 val clip = folderClipPath(view)
                 val saved = if (clip != null) canvas.save() else 0
                 if (clip != null) canvas.clipPath(clip)
@@ -332,9 +317,115 @@ object LauncherGlass {
         }
     }
 
-    // Used while no live backdrop is available. The launcher process is not allowed to capture the screen (only
-    // SystemUI is), so the stock fill is replaced by a dark translucent card with a thin rim. It is not blurred,
-    // but it reads as glass instead of the stock light fill. Once a real backdrop arrives, drawGlass takes over.
+    // --- helpers ---
+    private fun tileBounds(view: View): RectF? {
+        val width = view.width
+        val height = view.height
+        if (width < 4 || height < 4) return null
+        tileRect.set(0, 0, width, height)
+        val background = view.field("mBackground")
+        if (background != null) {
+            // try PreviewBackground fields
+            try {
+                val offX = (background.field("mPreviewOffsetX") as? Number)?.toFloat()
+                val offY = (background.field("mPreviewOffsetY") as? Number)?.toFloat()
+                val w = (background.field("mPreviewWidth") as? Number)?.toFloat()
+                val h = (background.field("mPreviewHeight") as? Number)?.toFloat()
+                if (offX != null && offY != null && w != null && h != null && w >= 4f && h >= 4f) {
+                    tileRect.set(offX.toInt(), offY.toInt(), (offX + w).toInt(), (offY + h).toInt())
+                    return RectF(tileRect)
+                }
+            } catch (_: Throwable) {}
+            // fallback getBounds
+            try {
+                tileRect.setEmpty()
+                background.javaClass.findMethod("getBounds")?.invoke(background, tileRect)
+            } catch (_: Throwable) {
+                tileRect.setEmpty()
+            }
+            if (tileRect.width() < 4 || tileRect.height() < 4) tileRect.set(0, 0, width, height)
+        }
+        return RectF(tileRect)
+    }
+
+    private fun folderRadius(view: View, rect: RectF): Float {
+        val half = min(rect.width(), rect.height()) * 0.5f
+        cornerCache[view]?.let { if (it in 0f..half) return it }
+        // try IconShape corner radius field 'i' on background.getBackground()
+        var stock = 0f
+        val bg = view.field("mBackground")
+        val candidates = listOfNotNull(bg, bg?.call("getBackground"))
+        for (c in candidates) {
+            try {
+                val v = c.field("i")
+                if (v is Number) {
+                    val r = v.toFloat()
+                    if (r > 0f && r <= min(rect.width(), rect.height()) * 0.5f) { stock = r; break }
+                }
+            } catch (_: Throwable) {}
+        }
+        if (stock <= 0f) stock = (view.field("mCornerRadius") as? Number)?.toFloat() ?: 0f
+        val radius = if (stock > 0f) min(stock, half) else min(CORNER_DP * view.resources.displayMetrics.density, half)
+        if (radius > 0f) cornerCache[view] = radius
+        return radius
+    }
+
+    private fun cornerRadius(view: View, rect: RectF): Float {
+        val half = min(rect.width(), rect.height()) * 0.5f
+        cornerCache[view]?.let { if (it in 0f..half) return it }
+        val stock = (view.field("mCornerRadius") as? Number)?.toFloat() ?: 0f
+        val radius = if (stock > 0f) min(stock, half) else min(CORNER_DP * view.resources.displayMetrics.density, half)
+        if (radius > 0f) cornerCache[view] = radius
+        return radius
+    }
+
+    private fun folderClipPath(view: View): android.graphics.Path? {
+        val candidates = ArrayList<Any?>()
+        try { candidates.add(view.field("mBackground")) } catch (_: Throwable) {}
+        candidates.add(view)
+        for (target in candidates) {
+            if (target == null) continue
+            var clazz: Class<*>? = target.javaClass
+            while (clazz != null) {
+                if (clazz.name.contains("PreviewBackground")) {
+                    val method = clazz.findMethod("getClipPath")
+                    if (method != null) {
+                        try {
+                            val result = method.invoke(target)
+                            if (result is android.graphics.Path) return result
+                        } catch (_: Throwable) {}
+                    }
+                }
+                clazz = clazz.superclass
+            }
+        }
+        val known = HookEnv.findClass(PREVIEW_BG, "com.transsion.launcher3.folder.PreviewBackground")
+        if (known != null) {
+            candidates.forEach { target ->
+                if (target == null || !known.isInstance(target)) return@forEach
+                val method = known.findMethod("getClipPath")
+                if (method != null) {
+                    try {
+                        val result = method.invoke(target)
+                        if (result is android.graphics.Path) return result
+                    } catch (_: Throwable) {}
+                }
+            }
+        }
+        return null
+    }
+
+    private fun disableStockBlur(view: View) {
+        if (!stockBlurOff.add(view)) return
+        Guard.run(TAG_BLUR, Unit) {
+            val helper = HookEnv.findClass(BLUR_HELPER) ?: return@run
+            try { helper.callStatic("disableCrossWindowBlur", view) } catch (_: Throwable) {}
+            try { helper.callStatic("disableUnionBlur", view) } catch (_: Throwable) {}
+            try { helper.callStatic("clearUnionRenderEffect", view) } catch (_: Throwable) {}
+            note("dock: stock blur switched off")
+        }
+    }
+
     private fun drawFallback(view: View, canvas: Canvas, rect: RectF, radius: Float) {
         val density = view.resources.displayMetrics.density
         fallbackFill.color = Color.argb(FALLBACK_FILL_ALPHA, 0, 0, 0)
@@ -371,56 +462,6 @@ object LauncherGlass {
             )
         }
         return drawn
-    }
-
-    // SmoothRoundWidgetLayout keeps its radius in mCornerRadius; the folder tile has no such field, so the
-    // density based default is used there.
-    private fun cornerRadius(view: View, rect: RectF): Float {
-        val half = min(rect.width(), rect.height()) * 0.5f
-        cornerCache[view]?.let { if (it in 0f..half) return it }
-        val stock = (view.field("mCornerRadius") as? Number)?.toFloat() ?: 0f
-        val radius = if (stock > 0f) min(stock, half) else min(CORNER_DP * view.resources.displayMetrics.density, half)
-        if (radius > 0f) cornerCache[view] = radius
-        return radius
-    }
-
-    // XOS paints the folder tile's shape from PreviewBackground; mirror that shape so the glass
-    // follows the real icon outline instead of a plain rounded rect.
-    private fun folderClipPath(view: View): android.graphics.Path? {
-        val candidates = ArrayList<Any?>()
-        try { candidates.add(view.field("mBackground")) } catch (_: Throwable) {}
-        candidates.add(view)
-        for (target in candidates) {
-            if (target == null) continue
-            var clazz: Class<*>? = target.javaClass
-            while (clazz != null) {
-                if (clazz.name.contains("PreviewBackground")) {
-                    val method = clazz.findMethod("getClipPath")
-                    if (method != null) {
-                        try {
-                            val result = method.invoke(target)
-                            if (result is android.graphics.Path) return result
-                        } catch (_: Throwable) {}
-                    }
-                }
-                clazz = clazz.superclass
-            }
-        }
-        // Fall back to searching the known class name directly.
-        val known = HookEnv.findClass(PREVIEW_BG, "com.transsion.launcher3.folder.PreviewBackground")
-        if (known != null) {
-            candidates.forEach { target ->
-                if (target == null || !known.isInstance(target)) return@forEach
-                val method = known.findMethod("getClipPath")
-                if (method != null) {
-                    try {
-                        val result = method.invoke(target)
-                        if (result is android.graphics.Path) return result
-                    } catch (_: Throwable) {}
-                }
-            }
-        }
-        return null
     }
 
     private fun note(message: String) {
