@@ -60,7 +60,7 @@ internal class ShadeEdgeView(context: Context, private val layer: Layer) : View(
         val amount = GlassConfig.shadeDim * (if (wipe || !ShadeEdgeGlass.expansionSeen) 1f else ShadeEdgeGlass.progress)
         if (amount <= 0f) return
         val progress = ShadeEdgeGlass.progress
-        if (!wipe || progress >= 1f) {
+        if (!wipe || progress >= 1f || ShadeEdgeGlass.closingNow) {
             // Fully open: one dim over the whole window, so nothing stays brighter below the last notification row.
             canvas.drawColor(ShadeEdgeGlass.dimColor(amount))
             return
@@ -98,7 +98,8 @@ internal class ShadeEdgeView(context: Context, private val layer: Layer) : View(
         // The window blur covers the whole shade window and cannot be clipped by a view. The screen behind the shade is
         // painted back outside the divider's own shape: its rounded bottom edge. The blur and the content above it end on the
         // same outline as the divider, instead of on a flat line.
-        if (ShadeEdgeGlass.drawBackdropBelow(this, canvas, bottom) && GlassConfig.shadeDimActive) {
+        // Not while closing: the content stays as it is and the shade just goes.
+        if (!ShadeEdgeGlass.closingNow && ShadeEdgeGlass.drawBackdropBelow(this, canvas, bottom) && GlassConfig.shadeDimActive) {
             // The patch covers the dim the DIM layer draws outside the divider, so that dim is repeated on top of it.
             val outside = GlassConfig.shadeDim * progress
             if (outside > 0f) {
