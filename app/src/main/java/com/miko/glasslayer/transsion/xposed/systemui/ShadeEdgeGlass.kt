@@ -7,6 +7,7 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -14,6 +15,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.view.ViewParent
+import android.view.WindowInsets
 import android.widget.FrameLayout
 import com.miko.glasslayer.transsion.xposed.hook.Guard
 import com.miko.glasslayer.transsion.xposed.hook.HookEnv
@@ -100,6 +102,13 @@ object ShadeEdgeGlass {
     /** Alpha the stock asked for while the close was flooring it, restored when the close ends. */
     private val requestedAlpha = WeakHashMap<View, Float>()
 
+    /** Last alpha the stock asked for on each view, so a fade to 0 is only held for views that were visible. */
+    private val stockAlpha = WeakHashMap<View, Float>()
+
+    /** Blur (px) the window currently has, which the divider band takes so the two read as one blurred area. */
+    @Volatile
+    internal var windowBlurPx = 0f
+
     /** True while the shade is being swiped shut. */
     @Volatile
     private var closing = false
@@ -170,7 +179,7 @@ object ShadeEdgeGlass {
             val view = chain.thisObject as? View
             val value = chain.args.getOrNull(0) as? Float
             if (view == null || value == null) return@hookAll chain.proceed()
-            if (closing && value != 0f && (isContent(view.javaClass) || (isShadeRoot(view) && !isOverlay(view)))) {
+            if (closing && value != 0f && isShadeChild(view)) {
                 held[view] = true
                 return@hookAll chain.proceedWithArgs { args -> args[0] = 0f }
             }
@@ -178,24 +187,38 @@ object ShadeEdgeGlass {
         }
         // Close only: content and blur keep their open alpha while the divider wipes them. Views the shade keeps at alpha 0
         // (the collapsed children of a notification group, the panel that is not on screen) are left at 0.
+        // Alpha, close only: the stock fade of the shade's children is held at fully visible, so the divider alone removes
+        // them. A view that was already hidden on purpose (the collapsed children of a notification group) stays at 0.
+        // Blur views hold at 1 as before.
         hooks += viewClass.hookAll("setAlpha") { chain ->
             val view = chain.thisObject as? View
             val value = chain.args.getOrNull(0) as? Float
             if (view == null || value == null) return@hookAll chain.proceed()
-            if (!closing) return@hookAll chain.proceed()
-            // Content views: the stock fade out is held at fully visible, so the divider alone removes the content.
-            if (isContent(view.javaClass)) {
-                requestedAlpha[view] = value
+            if (!closing) {
+                stockAlpha[view] = value
+                return@hookAll chain.proceed()
+            }
+            if (view.javaClass.name.contains(BLUR_NAME, ignoreCase = true) && isShadePanel(view)) {
                 if (value <= 0f || value >= 1f) return@hookAll chain.proceed()
                 return@hookAll chain.proceedWithArgs { args -> args[0] = 1f }
             }
-            // Blur views: hold alpha at 1 so the blur does not fade out before the divider closes.
-            if (view.javaClass.name.contains(BLUR_NAME, ignoreCase = true) && isShadePanel(view)) {
-                if (value <= 0f) return@hookAll chain.proceed()
-                if (value >= 1f) return@hookAll chain.proceed()
+            if (!isShadeChild(view)) {
+                stockAlpha[view] = value
+                return@hookAll chain.proceed()
+            }
+            val intent = stockAlpha[view]
+            if (value <= 0f) {
+                if (intent == null || intent <= 0f) {
+                    stockAlpha[view] = 0f
+                    return@hookAll chain.proceed()
+                }
+                requestedAlpha[view] = value
                 return@hookAll chain.proceedWithArgs { args -> args[0] = 1f }
             }
-            chain.proceed()
+            stockAlpha[view] = value
+            if (value >= 1f) return@hookAll chain.proceed()
+            requestedAlpha[view] = value
+            chain.proceedWithArgs { args -> args[0] = 1f }
         }
 
         return hooks
@@ -235,6 +258,11 @@ object ShadeEdgeGlass {
         }
         if (progress <= CLOSED_PROGRESS || openBlurRadius <= 0) return radius
         return openBlurRadius
+    }
+
+    /** Called with the radius the window blur is actually applied with (ShadeGlass). */
+    internal fun recordWindowBlur(px: Int) {
+        windowBlurPx = px.toFloat()
     }
 
     internal fun dimColor(amount: Float): Int =
@@ -317,21 +345,31 @@ object ShadeEdgeGlass {
         return true
     }
 
-    // Top of the navigation bar in the view's coordinates, so the screen capture is not painted over the bar: each new
-    // capture replaced the pill, which flickered. The view's height when no navigation bar is found.
+    // Top of the navigation bar in the view's coordinates, so the screen capture is not painted over the bar. The bar is
+    // found as a child of the shade window when it is one; otherwise its inset at the bottom of the screen is used.
     internal fun navTop(view: View): Float {
-        val parent = view.parent as? ViewGroup ?: return view.height.toFloat()
-        val own = IntArray(2)
-        val bar = IntArray(2)
-        view.getLocationOnScreen(own)
-        for (index in 0 until parent.childCount) {
-            val child = parent.getChildAt(index)
-            if (child === view || !child.isShown || !child.javaClass.name.contains(NAV_BAR_NAME)) continue
-            child.getLocationOnScreen(bar)
-            noteOnce("nav-${child.javaClass.name}", "navigation bar kept clear of the screen capture: ${child.javaClass.name}")
-            return (bar[1] - own[1]).toFloat().coerceIn(0f, view.height.toFloat())
+        val height = view.height.toFloat()
+        val parent = view.parent as? ViewGroup
+        if (parent != null) {
+            val own = IntArray(2)
+            val bar = IntArray(2)
+            view.getLocationOnScreen(own)
+            for (index in 0 until parent.childCount) {
+                val child = parent.getChildAt(index)
+                if (child === view || !child.isShown || !child.javaClass.name.contains(NAV_BAR_NAME)) continue
+                child.getLocationOnScreen(bar)
+                noteOnce("nav-${child.javaClass.name}", "navigation bar kept clear of the screen capture: ${child.javaClass.name}")
+                return (bar[1] - own[1]).toFloat().coerceIn(0f, height)
+            }
         }
-        return view.height.toFloat()
+        if (Build.VERSION.SDK_INT >= 30) {
+            val inset = view.rootWindowInsets?.getInsets(WindowInsets.Type.navigationBars())?.bottom ?: 0
+            if (inset > 0) {
+                noteOnce("nav-inset", "navigation bar kept clear of the screen capture: bottom inset $inset px")
+                return (height - inset).coerceIn(0f, height)
+            }
+        }
+        return height
     }
 
     // Everything outside the divider's shape: the whole view minus the rounded area above its bottom edge. The rounded
@@ -469,11 +507,18 @@ object ShadeEdgeGlass {
         }
     }
 
+    // Anything the shade window shows (rows, tiles, the media card, the headers) except the overlays.
+    private fun isShadeChild(view: View): Boolean {
+        if (isContent(view.javaClass)) return true
+        val root = view.rootView ?: return false
+        return root.javaClass.name.endsWith(SHADE_WINDOW_SUFFIX) && !isOverlay(view)
+    }
+
     // Status and navigation bars, the blur and our own layers: they are never held by the close.
     private fun isOverlay(view: View): Boolean {
         val name = view.javaClass.name
         return view is ShadeEdgeView || name.contains("StatusBar") || name.contains("NavigationBar") ||
-            name.contains(BLUR_NAME)
+            name.contains(BLUR_NAME) || name.contains("Scrim")
     }
 
     // True for a direct child of the shade window, i.e. a container the whole panel rides on.
